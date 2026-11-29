@@ -43,5 +43,44 @@ export const ownerDashboardService = {
           }))
         : []
     };
+  },
+
+  /**
+   * Lấy số liệu tổng quan cho Dashboard Chủ sân
+   * GET /api/v1/owner/dashboard/summary
+   */
+  getDashboardSummary: async () => {
+    const response = await apiRequest('/owner/dashboard/summary', {
+      method: 'GET'
+    });
+    const data = response?.data || {};
+    return {
+      totalPaidRevenue: Number(data.totalPaidRevenue) || 0,
+      currentMonthRevenue: Number(data.currentMonthRevenue) || 0,
+      totalRemainingRevenue: Number(data.totalRemainingRevenue) || 0,
+      totalBookings: Number(data.totalBookings) || 0,
+      pendingPaymentBookings: Number(data.pendingPaymentBookings) || 0,
+      confirmedBookings: Number(data.confirmedBookings) || 0,
+      completedBookings: Number(data.completedBookings) || 0,
+      todayBookingsCount: Number(data.todayBookingsCount) || 0,
+      totalFacilities: Number(data.totalFacilities) || 0,
+      approvedFacilities: Number(data.approvedFacilities) || 0,
+      totalCourts: Number(data.totalCourts) || 0,
+      availableCourts: Number(data.availableCourts) || 0,
+      monthlyRevenue: Array.isArray(data.monthlyRevenue)
+        ? data.monthlyRevenue.map((m) => ({
+            ...m,
+            amount: Number(m.amount) || 0
+          }))
+        : [],
+      recentBookings: Array.isArray(data.recentBookings)
+        ? data.recentBookings.map((b) => ({
+            ...b,
+            id: b.id || b._id,
+            _id: b._id || b.id,
+            timeSlotRanges: Array.isArray(b.timeSlotRanges) ? b.timeSlotRanges : []
+          }))
+        : []
+    };
   }
 };
