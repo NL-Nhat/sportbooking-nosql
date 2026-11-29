@@ -33,18 +33,6 @@ export const reviewMockService = {
     }));
   },
 
-  getOwnerReviews: async (ownerId) => {
-    const facilities = facRepo.find((f) => f.ownerId === ownerId);
-    const facIds = new Set(facilities.map((f) => f._id));
-    const list = revRepo.find((r) => facIds.has(r.facilityId));
-    return list.map((r) => ({
-      ...r,
-      customer: userRepo.findById(r.customerId),
-      court: courtRepo.findById(r.courtId),
-      facility: facRepo.findById(r.facilityId)
-    }));
-  },
-
   getAllReviews: async (filter = {}) => {
     let list = revRepo.getAll();
     if (filter.status && filter.status !== 'ALL') {
@@ -81,15 +69,6 @@ export const reviewMockService = {
       images: images || [],
       ownerReply: null,
       status: 'VISIBLE'
-    });
-  },
-
-  replyReview: async (reviewId, replyContent) => {
-    return revRepo.update(reviewId, {
-      ownerReply: {
-        content: replyContent,
-        repliedAt: new Date().toISOString()
-      }
     });
   },
 
