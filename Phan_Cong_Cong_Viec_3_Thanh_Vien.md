@@ -163,7 +163,7 @@
   - [x] Kết nối giao diện Lịch biểu trực quan (`/owner/calendar` — `OwnerCalendarPage.jsx`) với API thật.
 
 - **Bước 7: Chủ sân Thống kê Doanh thu, Báo cáo & Dashboard Chủ sân (`payments`, `bookings`)**
-  - [ ] Làm API thống kê doanh thu & báo cáo tài chính (`GET /api/v1/owner/revenue?from=...&to=...&facilityId=...`): tính tổng doanh thu thực nhận (`paidAmount`), tổng tiền cọc đã thu, tổng tiền còn phải thu (`remainingAmount`), tổng tiền đã hoàn trả (`refundAmount`), thống kê doanh thu theo từng cơ sở/sân.
+  - [x] Làm API thống kê doanh thu & báo cáo tài chính (`GET /api/v1/owner/revenue?from=...&to=...&facilityId=...`): tính tổng doanh thu thực nhận (`paidAmount`), tổng tiền cọc đã thu, tổng tiền còn phải thu (`remainingAmount`), tổng tiền đã hoàn trả (`refundAmount`), thống kê doanh thu theo từng cơ sở/sân.
   - [ ] Làm API lấy số liệu tổng quan cho Dashboard Chủ sân (`GET /api/v1/owner/dashboard/summary`): doanh thu tháng, tổng số đơn đặt sân, số ca đặt sân hôm nay, danh sách các đơn đặt sân mới nhất.
   - [ ] Kết nối giao diện Doanh thu (`/owner/revenue` — `OwnerRevenuePage.jsx`) và Dashboard Chủ sân (`/owner` — `OwnerDashboardPage.jsx`) với API thật.
 
