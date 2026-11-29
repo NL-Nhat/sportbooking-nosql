@@ -1,6 +1,8 @@
 package com.example.backend.services;
 
 import com.example.backend.dtos.booking.OwnerBookingDto;
+import com.example.backend.dtos.dashboard.OwnerDashboardSummaryDto;
+import com.example.backend.dtos.dashboard.OwnerDashboardSummaryDto.MonthlyRevenueItemDto;
 import com.example.backend.dtos.dashboard.OwnerRevenueResponseDto;
 import com.example.backend.dtos.dashboard.OwnerRevenueResponseDto.CourtRevenueItemDto;
 import com.example.backend.dtos.dashboard.OwnerRevenueResponseDto.FacilityRevenueItemDto;
@@ -24,12 +26,15 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -285,6 +290,177 @@ public class OwnerDashboardService {
                 .courtBreakdown(courtBreakdown)
                 .transactions(transactionDtos)
                 .build();
+    }
+
+    public OwnerDashboardSummaryDto getOwnerDashboardSummary(String authorizationHeader) {
+        User owner = authenticateOwner(authorizationHeader);
+
+        List<Facility> ownedFacilities = facilityRepository.findByOwnerIdOrderByCreatedAtDesc(owner.getId());
+        YearMonth currentYm = YearMonth.now(DEFAULT_ZONE);
+        List<YearMonth> lastFourMonths = List.of(
+                currentYm.minusMonths(3),
+                currentYm.minusMonths(2),
+                currentYm.minusMonths(1),
+                currentYm
+        );
+
+        Map<YearMonth, BigDecimal> revenueByMonth = new LinkedHashMap<>();
+        for (YearMonth ym : lastFourMonths) {
+            revenueByMonth.put(ym, BigDecimal.ZERO);
+        }
+
+        if (ownedFacilities.isEmpty()) {
+            List<MonthlyRevenueItemDto> emptyMonthly = buildMonthlyRevenueItems(revenueByMonth, currentYm);
+            return OwnerDashboardSummaryDto.builder()
+                    .totalPaidRevenue(BigDecimal.ZERO)
+                    .currentMonthRevenue(BigDecimal.ZERO)
+                    .totalRemainingRevenue(BigDecimal.ZERO)
+                    .totalBookings(0)
+                    .pendingPaymentBookings(0)
+                    .confirmedBookings(0)
+                    .completedBookings(0)
+                    .todayBookingsCount(0)
+                    .totalFacilities(0)
+                    .approvedFacilities(0)
+                    .totalCourts(0)
+                    .availableCourts(0)
+                    .monthlyRevenue(emptyMonthly)
+                    .recentBookings(Collections.emptyList())
+                    .build();
+        }
+
+        Map<String, Facility> facilitiesById = new HashMap<>();
+        int approvedFacilities = 0;
+        for (Facility facility : ownedFacilities) {
+            if (facility.getId() != null) {
+                facilitiesById.put(facility.getId(), facility);
+            }
+            if ("APPROVED".equalsIgnoreCase(facility.getStatus())) {
+                approvedFacilities++;
+            }
+        }
+
+        List<Court> ownedCourts = courtRepository.findByFacilityIdIn(facilitiesById.keySet());
+        Map<String, Court> courtsById = new HashMap<>();
+        int availableCourts = 0;
+        for (Court court : ownedCourts) {
+            if (court.getId() != null) {
+                courtsById.put(court.getId(), court);
+            }
+            if ("AVAILABLE".equalsIgnoreCase(court.getStatus())) {
+                availableCourts++;
+            }
+        }
+
+        List<Booking> bookings = bookingRepository.findByFacilityIdInOrderByCreatedAtDesc(facilitiesById.keySet());
+        String todayStr = LocalDate.now(DEFAULT_ZONE).toString();
+
+        BigDecimal totalPaidRevenue = BigDecimal.ZERO;
+        BigDecimal totalRemainingRevenue = BigDecimal.ZERO;
+        int pendingPaymentBookings = 0;
+        int confirmedBookings = 0;
+        int completedBookings = 0;
+        int todayBookingsCount = 0;
+
+        for (Booking booking : bookings) {
+            String status = booking.getStatus() != null ? booking.getStatus() : "";
+            String payStatus = booking.getPaymentStatus() != null ? booking.getPaymentStatus() : "";
+
+            if ("PENDING_PAYMENT".equalsIgnoreCase(status)) {
+                pendingPaymentBookings++;
+            } else if ("CONFIRMED".equalsIgnoreCase(status)) {
+                confirmedBookings++;
+            } else if ("COMPLETED".equalsIgnoreCase(status)) {
+                completedBookings++;
+            }
+
+            String bDate = extractPrimaryBookingDate(booking);
+            if (todayStr.equals(bDate) && !"CANCELLED".equalsIgnoreCase(status) && !"EXPIRED".equalsIgnoreCase(status)) {
+                todayBookingsCount++;
+            }
+
+            PriceDetails pd = booking.getPriceDetails();
+            BigDecimal paid = pd != null && pd.getPaidAmount() != null ? pd.getPaidAmount() : BigDecimal.ZERO;
+            BigDecimal remaining = pd != null && pd.getRemainingAmount() != null ? pd.getRemainingAmount() : BigDecimal.ZERO;
+
+            if ("PAID".equalsIgnoreCase(payStatus) || "DEPOSIT_PAID".equalsIgnoreCase(payStatus)) {
+                totalPaidRevenue = totalPaidRevenue.add(paid);
+                if (!"CANCELLED".equalsIgnoreCase(status) && !"EXPIRED".equalsIgnoreCase(status)) {
+                    totalRemainingRevenue = totalRemainingRevenue.add(remaining);
+                }
+                if (bDate != null && bDate.length() >= 7) {
+                    try {
+                        YearMonth ym = YearMonth.parse(bDate.substring(0, 7));
+                        if (revenueByMonth.containsKey(ym)) {
+                            revenueByMonth.put(ym, revenueByMonth.get(ym).add(paid));
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+
+        List<Booking> topRecent = bookings.size() > 8 ? bookings.subList(0, 8) : bookings;
+        Set<String> customerIds = new LinkedHashSet<>();
+        for (Booking b : topRecent) {
+            if (b.getCustomerId() != null) {
+                customerIds.add(b.getCustomerId());
+            }
+        }
+
+        Map<String, User> customersById = new HashMap<>();
+        if (!customerIds.isEmpty()) {
+            for (User customer : userRepository.findAllById(customerIds)) {
+                if (customer.getId() != null) {
+                    customersById.put(customer.getId(), customer);
+                }
+            }
+        }
+
+        List<OwnerBookingDto> recentBookingDtos = new ArrayList<>(topRecent.size());
+        for (Booking b : topRecent) {
+            User customer = customersById.get(b.getCustomerId());
+            Facility facility = facilitiesById.get(b.getFacilityId());
+            Court court = courtsById.get(b.getCourtId());
+            recentBookingDtos.add(toBookingDto(b, customer, facility, court, Collections.emptyList()));
+        }
+
+        List<MonthlyRevenueItemDto> monthlyRevenueItems = buildMonthlyRevenueItems(revenueByMonth, currentYm);
+        BigDecimal currentMonthRevenue = revenueByMonth.getOrDefault(currentYm, BigDecimal.ZERO);
+
+        return OwnerDashboardSummaryDto.builder()
+                .totalPaidRevenue(totalPaidRevenue)
+                .currentMonthRevenue(currentMonthRevenue)
+                .totalRemainingRevenue(totalRemainingRevenue)
+                .totalBookings(bookings.size())
+                .pendingPaymentBookings(pendingPaymentBookings)
+                .confirmedBookings(confirmedBookings)
+                .completedBookings(completedBookings)
+                .todayBookingsCount(todayBookingsCount)
+                .totalFacilities(ownedFacilities.size())
+                .approvedFacilities(approvedFacilities)
+                .totalCourts(ownedCourts.size())
+                .availableCourts(availableCourts)
+                .monthlyRevenue(monthlyRevenueItems)
+                .recentBookings(recentBookingDtos)
+                .build();
+    }
+
+    private List<MonthlyRevenueItemDto> buildMonthlyRevenueItems(
+            Map<YearMonth, BigDecimal> revenueByMonth,
+            YearMonth currentYm
+    ) {
+        List<MonthlyRevenueItemDto> list = new ArrayList<>(revenueByMonth.size());
+        for (Map.Entry<YearMonth, BigDecimal> entry : revenueByMonth.entrySet()) {
+            YearMonth ym = entry.getKey();
+            String label = "T" + ym.getMonthValue() + (ym.equals(currentYm) ? " (Hiện tại)" : "");
+            list.add(MonthlyRevenueItemDto.builder()
+                    .month(label)
+                    .yearMonth(ym.toString())
+                    .amount(entry.getValue())
+                    .build());
+        }
+        return list;
     }
 
     private String extractPrimaryBookingDate(Booking booking) {

@@ -1,5 +1,6 @@
 package com.example.backend.controllers;
 
+import com.example.backend.dtos.dashboard.OwnerDashboardSummaryDto;
 import com.example.backend.dtos.dashboard.OwnerRevenueResponseDto;
 import com.example.backend.dtos.response.ApiSuccessResponse;
 import com.example.backend.services.OwnerDashboardService;
@@ -22,6 +23,18 @@ import org.springframework.web.bind.annotation.RestController;
 public class OwnerDashboardController {
 
     private final OwnerDashboardService ownerDashboardService;
+
+    @GetMapping("/dashboard/summary")
+    @Operation(summary = "Lấy số liệu tổng quan cho Dashboard Chủ sân")
+    public ResponseEntity<ApiSuccessResponse<OwnerDashboardSummaryDto>> getOwnerDashboardSummary(
+            @Parameter(hidden = true)
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorizationHeader
+    ) {
+        OwnerDashboardSummaryDto summary = ownerDashboardService.getOwnerDashboardSummary(authorizationHeader);
+        return ResponseEntity.ok(
+                ApiSuccessResponse.success("Lấy số liệu tổng quan Dashboard Chủ sân thành công", summary)
+        );
+    }
 
     @GetMapping({ "/revenue", "/dashboard/revenue" })
     @Operation(summary = "Thống kê doanh thu và báo cáo tài chính của Chủ sân")

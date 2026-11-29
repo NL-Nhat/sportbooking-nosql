@@ -188,36 +188,6 @@ export const bookingMockService = {
     }));
   },
 
-  getOwnerBookings: async (ownerId, filter = {}) => {
-    bookingMockService.checkAndExpirePendingBookings();
-
-    const facilities = facRepo.find((f) => f.ownerId === ownerId);
-    const facIds = new Set(facilities.map((f) => f._id));
-    let list = bookingRepo.find((b) => facIds.has(b.facilityId));
-
-    if (filter.status && filter.status !== 'ALL') {
-      list = list.filter((b) => b.status === filter.status);
-    }
-    if (filter.facilityId) {
-      list = list.filter((b) => b.facilityId === filter.facilityId);
-    }
-    if (filter.date) {
-      list = list.filter((b) => b.bookingDate === filter.date);
-    }
-    if (filter.search) {
-      const q = filter.search.toLowerCase();
-      list = list.filter((b) => b.bookingCode.toLowerCase().includes(q));
-    }
-
-    return list.map((b) => ({
-      ...b,
-      customer: userRepo.findById(b.customerId),
-      court: courtRepo.findById(b.courtId),
-      facility: facRepo.findById(b.facilityId),
-      payment: payRepo.findOne((p) => p.bookingId === b._id)
-    }));
-  },
-
   getAllBookings: async (filter = {}) => {
     bookingMockService.checkAndExpirePendingBookings();
 
