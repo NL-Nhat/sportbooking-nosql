@@ -169,8 +169,8 @@
 
 - **Bước 8: Chủ sân Phản hồi Đánh giá & Giải trình Khiếu nại của Khách hàng (`reviews`, `complaints`)**
   - [x] Làm API Chủ sân xem danh sách đánh giá tại cơ sở của mình (`GET /api/v1/owner/reviews`) và gửi phản hồi cho đánh giá của khách (`POST /api/v1/owner/reviews/{id}/reply`, cập nhật `ownerReply: { content, repliedAt }`).
-  - [ ] Làm API Chủ sân xem danh sách khiếu nại tại cơ sở của mình (`GET /api/v1/owner/complaints`) và gửi phản hồi giải trình (`POST /api/v1/owner/complaints/{id}/respond`, cập nhật `ownerResponse` và chuyển trạng thái sang `IN_PROGRESS`).
-  - [ ] Kết nối giao diện Quản lý đánh giá (`/owner/reviews` — `OwnerReviewsPage.jsx`) và Quản lý khiếu nại (`/owner/complaints` — `OwnerComplaintsPage.jsx`) với API thật.
+  - [x] Làm API Chủ sân xem danh sách khiếu nại tại cơ sở của mình (`GET /api/v1/owner/complaints`) và gửi phản hồi giải trình (`POST /api/v1/owner/complaints/{id}/respond`, cập nhật `ownerResponse` và chuyển trạng thái sang `IN_PROGRESS`).
+  - [x] Kết nối giao diện Quản lý đánh giá (`/owner/reviews` — `OwnerReviewsPage.jsx`) và Quản lý khiếu nại (`/owner/complaints` — `OwnerComplaintsPage.jsx`) với API thật.
 
 ---
 
