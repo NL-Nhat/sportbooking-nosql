@@ -12,5 +12,13 @@ public interface SportsCategoryRepository extends MongoRepository<SportsCategory
 
     List<SportsCategory> findByStatusOrderByNameAsc(String status);
 
+    List<SportsCategory> findAllByOrderByCreatedAtDesc();
+
     Optional<SportsCategory> findByCode(String code);
+
+    boolean existsByCode(String code);
+
+    boolean existsByCodeAndIdNot(String code, String id);
+
+    long countByStatus(String status);
 }
