@@ -1,19 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import { userMockService } from '../../../mock/services/userMockService.js';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useParams, Link } from 'react-router-dom';
+import { ownerApplicationService } from '../../services/ownerApplicationService.js';
 import { formatDateTime } from '../../utils/formatters.js';
 import { resolveAssetUrl } from '../../utils/fileUploadHelper.js';
 import { StatusBadge } from '../../components/ui/StatusBadge.jsx';
 import { Modal } from '../../components/ui/Modal.jsx';
-import { useAuth } from '../../contexts/AuthContext.jsx';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { ROUTES } from '../../constants/routes.js';
-import { ArrowLeft, CheckCircle2, XCircle, FileText, Building2, Phone, MapPin } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, XCircle, FileText } from 'lucide-react';
 
 export function AdminOwnerAppDetailPage() {
   const { id } = useParams();
-  const navigate = useNavigate();
-  const { user: adminUser } = useAuth();
   const { showToast } = useToast();
 
   const [app, setApp] = useState(null);
@@ -22,26 +19,31 @@ export function AdminOwnerAppDetailPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  const loadData = () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
-    userMockService.getOwnerApplicationById(id).then((data) => {
+    try {
+      const data = await ownerApplicationService.getAdminApplicationById(id);
       setApp(data);
+    } catch (err) {
+      showToast(err.message || 'Không thể tải chi tiết hồ sơ Chủ sân.', 'error');
+      setApp(null);
+    } finally {
       setLoading(false);
-    });
-  };
+    }
+  }, [id, showToast]);
 
   useEffect(() => {
     loadData();
-  }, [id]);
+  }, [loadData]);
 
   const handleApprove = async () => {
     setSubmitting(true);
     try {
-      await userMockService.reviewOwnerApplication(id, adminUser._id, true);
+      await ownerApplicationService.approveApplication(id);
       showToast('Đã phê duyệt hồ sơ và cấp quyền OWNER thành công!', 'success');
       loadData();
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(err.message || 'Phê duyệt hồ sơ thất bại.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -55,12 +57,13 @@ export function AdminOwnerAppDetailPage() {
     }
     setSubmitting(true);
     try {
-      await userMockService.reviewOwnerApplication(id, adminUser._id, false, rejectReason);
-      showToast('Đã từ chối hồ sơ đăng ký.', 'info');
+      await ownerApplicationService.rejectApplication(id, rejectReason);
+      showToast('Đã từ chối hồ sơ đăng ký Chủ sân.', 'info');
       setRejectModal(false);
+      setRejectReason('');
       loadData();
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(err.message || 'Từ chối hồ sơ thất bại.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -71,7 +74,14 @@ export function AdminOwnerAppDetailPage() {
   }
 
   if (!app) {
-    return <div style={{ textAlign: 'center', padding: '60px' }}>Không tìm thấy hồ sơ.</div>;
+    return (
+      <div style={{ textAlign: 'center', padding: '60px' }}>
+        <p>Không tìm thấy hồ sơ.</p>
+        <Link to={ROUTES.ADMIN_OWNER_APPLICATIONS} className="btn btn-secondary btn-sm">
+          Quay lại danh sách
+        </Link>
+      </div>
+    );
   }
 
   return (
@@ -100,6 +110,7 @@ export function AdminOwnerAppDetailPage() {
             </div>
             <div style={{ fontSize: '0.825rem', color: 'var(--sb-text-muted)' }}>
               Nộp lúc: {formatDateTime(app.createdAt)}
+              {app.reviewedAt ? ` • Xét duyệt lúc: ${formatDateTime(app.reviewedAt)}` : ''}
             </div>
           </div>
 
@@ -120,8 +131,8 @@ export function AdminOwnerAppDetailPage() {
           <div>
             <h3 style={{ fontSize: '1rem', marginBottom: '12px' }}>Người đại diện pháp luật</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.9rem' }}>
-              <div>Họ tên: <strong>{app.user?.fullName}</strong></div>
-              <div>Email: <strong>{app.user?.email}</strong></div>
+              <div>Họ tên: <strong>{app.user?.fullName || 'N/A'}</strong></div>
+              <div>Email: <strong>{app.user?.email || 'N/A'}</strong></div>
               <div>SĐT liên hệ: <strong>{app.contactPhone}</strong></div>
             </div>
           </div>
@@ -129,20 +140,20 @@ export function AdminOwnerAppDetailPage() {
           <div>
             <h3 style={{ fontSize: '1rem', marginBottom: '12px' }}>Địa chỉ đăng ký kinh doanh</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.9rem' }}>
-              <div>Chi tiết: <strong>{app.businessAddress?.detail}</strong></div>
-              <div>Phường/Xã: <strong>{app.businessAddress?.ward}</strong></div>
-              <div>Quận/Huyện: <strong>{app.businessAddress?.district}, {app.businessAddress?.province}</strong></div>
+              <div>Chi tiết: <strong>{app.businessAddress?.detail || 'N/A'}</strong></div>
+              <div>Phường/Xã: <strong>{app.businessAddress?.ward || 'N/A'}</strong></div>
+              <div>Quận/Huyện: <strong>{[app.businessAddress?.district, app.businessAddress?.province].filter(Boolean).join(', ')}</strong></div>
             </div>
           </div>
         </div>
 
-        {/* Preview giấy tờ (Hỗ trợ cả Array<Object> chuẩn Database_Design.md v2.0 và Object cũ) */}
+        {/* Preview giấy tờ */}
         <div style={{ borderTop: '1px solid var(--sb-border)', paddingTop: '24px' }}>
           <h3 style={{ fontSize: '1.05rem', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <FileText size={18} color="var(--sb-primary-600)" /> Giấy tờ đính kèm thẩm định
           </h3>
 
-          {Array.isArray(app.documents) ? (
+          {Array.isArray(app.documents) && app.documents.length > 0 ? (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
               {app.documents.map((doc, idx) => (
                 <div key={idx}>
@@ -163,28 +174,8 @@ export function AdminOwnerAppDetailPage() {
               ))}
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
-              <div>
-                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--sb-text-secondary)', marginBottom: '8px' }}>
-                  Giấy phép kinh doanh
-                </div>
-                <img
-                  src={resolveAssetUrl(app.documents?.businessLicense, 'https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=400&q=80')}
-                  alt="Giấy phép kinh doanh"
-                  style={{ width: '100%', height: '140px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--sb-border)' }}
-                />
-              </div>
-
-              <div>
-                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--sb-text-secondary)', marginBottom: '8px' }}>
-                  Mặt trước CCCD / CMND
-                </div>
-                <img
-                  src={resolveAssetUrl(app.documents?.idCardFront, 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&w=400&q=80')}
-                  alt="CCCD Mặt trước"
-                  style={{ width: '100%', height: '140px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--sb-border)' }}
-                />
-              </div>
+            <div style={{ fontSize: '0.875rem', color: 'var(--sb-text-muted)' }}>
+              Hồ sơ chưa đính kèm tài liệu ảnh nào.
             </div>
           )}
         </div>
@@ -227,7 +218,7 @@ export function AdminOwnerAppDetailPage() {
               Đóng
             </button>
             <button type="submit" className="btn btn-danger" disabled={submitting}>
-              Xác nhận từ chối
+              {submitting ? 'Đang xử lý...' : 'Xác nhận từ chối'}
             </button>
           </div>
         </form>
