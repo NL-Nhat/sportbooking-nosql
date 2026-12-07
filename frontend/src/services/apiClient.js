@@ -80,7 +80,9 @@ export async function apiRequest(endpoint, options = {}, isRetry = false) {
     normalizedEndpoint.startsWith('/auth/login') ||
     normalizedEndpoint.startsWith('/auth/register') ||
     normalizedEndpoint.startsWith('/auth/refresh') ||
-    normalizedEndpoint.startsWith('/auth/logout');
+    normalizedEndpoint.startsWith('/auth/logout') ||
+    normalizedEndpoint.startsWith('/auth/forgot-password') ||
+    normalizedEndpoint.startsWith('/auth/reset-password');
 
   let token = localStorage.getItem('sb_access_token');
 

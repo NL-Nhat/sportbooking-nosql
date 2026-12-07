@@ -17,4 +17,8 @@ public interface AuthSessionRepository extends MongoRepository<AuthSession, Stri
     Optional<AuthSession> findByPreviousTokenHash(String previousTokenHash);
 
     List<AuthSession> findByFamilyId(String familyId);
+
+    List<AuthSession> findByUserIdOrderByLastUsedAtDesc(String userId);
+
+    List<AuthSession> findByUserIdAndRevokedAtIsNull(String userId);
 }
