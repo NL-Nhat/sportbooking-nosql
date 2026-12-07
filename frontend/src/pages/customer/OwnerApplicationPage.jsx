@@ -1,16 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext.jsx';
-import { userMockService } from '../../../mock/services/userMockService.js';
+import { ownerApplicationService } from '../../services/ownerApplicationService.js';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { uploadFileToServer, resolveAssetUrl } from '../../utils/fileUploadHelper.js';
 import { ROUTES } from '../../constants/routes.js';
-import { 
-  CheckCircle2, 
-  Clock, 
-  ArrowRight,
-  Upload
-} from 'lucide-react';
+import { CheckCircle2, Clock, ArrowRight, Upload } from 'lucide-react';
 
 export function OwnerApplicationPage() {
   const { user, refreshUser } = useAuth();
@@ -22,41 +17,55 @@ export function OwnerApplicationPage() {
   // Form inputs
   const [businessName, setBusinessName] = useState('');
   const [contactPhone, setContactPhone] = useState(user?.phone || '');
+  const [province, setProvince] = useState('Đà Nẵng');
   const [district, setDistrict] = useState('Hải Châu');
   const [ward, setWard] = useState('');
   const [detail, setDetail] = useState('');
 
-  // Giấy tờ pháp lý tải lên (lưu vào thư mục /uploads/ kèm mã định danh tránh trùng)
-  const [licenseDoc, setLicenseDoc] = useState({
-    fileUrl: '/uploads/1731080000001_a1b2c3_giay_phep_kinh_doanh.jpg',
-    fileName: '1731080000001_a1b2c3_giay_phep_kinh_doanh.jpg',
-    documentType: 'BUSINESS_LICENSE',
-    uploadedAt: new Date().toISOString(),
-    previewFallback: 'https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80'
-  });
-  const [idCardDoc, setIdCardDoc] = useState({
-    fileUrl: '/uploads/1731080000002_d4e5f6_cccd_mat_truoc.jpg',
-    fileName: '1731080000002_d4e5f6_cccd_mat_truoc.jpg',
-    documentType: 'ID_CARD_FRONT',
-    uploadedAt: new Date().toISOString(),
-    previewFallback: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&w=600&q=80'
-  });
-
+  // Giấy tờ pháp lý upload vật lý qua POST /api/v1/uploads/image
+  const [licenseDoc, setLicenseDoc] = useState(null);
+  const [idCardDoc, setIdCardDoc] = useState(null);
+  const [uploadingType, setUploadingType] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (user) {
-      userMockService.getOwnerApplications().then((apps) => {
-        const found = apps.find((a) => a.userId === user._id);
-        setExistingApp(found);
-        setLoading(false);
+    if (!user) return;
+    let active = true;
+    setLoading(true);
+    ownerApplicationService
+      .getMyApplication()
+      .then((app) => {
+        if (!active) return;
+        setExistingApp(app);
+        if (app && app.status === 'REJECTED') {
+          setBusinessName(app.businessName || '');
+          setContactPhone(app.contactPhone || user?.phone || '');
+          setProvince(app.businessAddress?.province || 'Đà Nẵng');
+          setDistrict(app.businessAddress?.district || 'Hải Châu');
+          setWard(app.businessAddress?.ward || '');
+          setDetail(app.businessAddress?.detail || '');
+          const lic = app.documents?.find((d) => d.documentType === 'BUSINESS_LICENSE');
+          const idc = app.documents?.find((d) => d.documentType === 'ID_CARD_FRONT');
+          if (lic) setLicenseDoc(lic);
+          if (idc) setIdCardDoc(idc);
+        }
+      })
+      .catch((err) => {
+        if (active) showToast(err.message || 'Không thể tra cứu hồ sơ Chủ sân.', 'error');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
-    }
-  }, [user]);
+
+    return () => {
+      active = false;
+    };
+  }, [user, showToast]);
 
   const handleUploadDoc = async (e, docType) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setUploadingType(docType);
     try {
       const uploaded = await uploadFileToServer(file);
       const docObj = {
@@ -72,9 +81,11 @@ export function OwnerApplicationPage() {
       }
       showToast(`Đã tải lên file: ${uploaded.fileName}`, 'success');
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(err.message || 'Tải lên tài liệu thất bại.', 'error');
+    } finally {
+      setUploadingType('');
+      e.target.value = '';
     }
-    e.target.value = '';
   };
 
   const handleSubmit = async (e) => {
@@ -84,29 +95,30 @@ export function OwnerApplicationPage() {
       return;
     }
 
+    const documentsArray = [];
+    if (licenseDoc?.fileUrl) {
+      documentsArray.push({
+        fileUrl: licenseDoc.fileUrl,
+        fileName: licenseDoc.fileName,
+        documentType: 'BUSINESS_LICENSE',
+        uploadedAt: licenseDoc.uploadedAt || new Date().toISOString()
+      });
+    }
+    if (idCardDoc?.fileUrl) {
+      documentsArray.push({
+        fileUrl: idCardDoc.fileUrl,
+        fileName: idCardDoc.fileName,
+        documentType: 'ID_CARD_FRONT',
+        uploadedAt: idCardDoc.uploadedAt || new Date().toISOString()
+      });
+    }
+
     setSubmitting(true);
     try {
-      // Lưu documents chuẩn Array<Object> theo Database_Design.md Section 4
-      const documentsArray = [
-        {
-          fileUrl: licenseDoc.fileUrl,
-          fileName: licenseDoc.fileName,
-          documentType: 'BUSINESS_LICENSE',
-          uploadedAt: licenseDoc.uploadedAt || new Date().toISOString()
-        },
-        {
-          fileUrl: idCardDoc.fileUrl,
-          fileName: idCardDoc.fileName,
-          documentType: 'ID_CARD_FRONT',
-          uploadedAt: idCardDoc.uploadedAt || new Date().toISOString()
-        }
-      ];
-
-      const app = await userMockService.submitOwnerApplication({
-        userId: user._id,
+      const app = await ownerApplicationService.submitApplication({
         businessName,
         businessAddress: {
-          province: 'Đà Nẵng',
+          province: province || 'Đà Nẵng',
           district,
           ward,
           detail
@@ -118,7 +130,7 @@ export function OwnerApplicationPage() {
       await refreshUser();
       showToast('Đã gửi hồ sơ đăng ký Chủ sân! Đang chờ Admin phê duyệt.', 'success');
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(err.message || 'Gửi hồ sơ đăng ký Chủ sân thất bại.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -128,8 +140,8 @@ export function OwnerApplicationPage() {
     return <div style={{ textAlign: 'center', padding: '60px' }}>Đang tra cứu hồ sơ...</div>;
   }
 
-  // 1. Nếu đã APPROVED
-  if (user?.ownerStatus === 'APPROVED' || existingApp?.status === 'APPROVED') {
+  // 1. Nếu đã APPROVED hoặc đã có role OWNER
+  if (user?.roles?.includes('OWNER') || user?.ownerStatus === 'APPROVED' || existingApp?.status === 'APPROVED') {
     return (
       <div className="card" style={{ padding: '40px 32px', textAlign: 'center' }}>
         <div style={{
@@ -182,22 +194,34 @@ export function OwnerApplicationPage() {
           backgroundColor: 'var(--sb-primary-50)',
           borderRadius: 'var(--sb-radius-md)',
           maxWidth: '500px',
-          margin: '0 auto 24px',
+          margin: '0 auto',
           fontSize: '0.85rem',
-          textAlign: 'left'
+          textAlign: 'left',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '6px'
         }}>
           <div>Doanh nghiệp: <strong>{existingApp?.businessName}</strong></div>
           <div>SĐT liên hệ: <strong>{existingApp?.contactPhone}</strong></div>
-          <div>Địa chỉ: <strong>{existingApp?.businessAddress?.detail}, {existingApp?.businessAddress?.district}</strong></div>
-        </div>
-        <div style={{ fontSize: '0.825rem', color: 'var(--sb-text-muted)' }}>
-          💡 Mẹo demo: Chuyển sang tài khoản <strong>Admin</strong> bằng thanh Switcher bên dưới để duyệt hồ sơ này ngay lập tức!
+          <div>
+            Địa chỉ:{' '}
+            <strong>
+              {[
+                existingApp?.businessAddress?.detail,
+                existingApp?.businessAddress?.ward,
+                existingApp?.businessAddress?.district,
+                existingApp?.businessAddress?.province
+              ]
+                .filter(Boolean)
+                .join(', ')}
+            </strong>
+          </div>
         </div>
       </div>
     );
   }
 
-  // 3. Nếu bị REJECTED
+  // 3. Nếu bị REJECTED hoặc chưa đăng ký
   const isRejected = existingApp?.status === 'REJECTED' || user?.ownerStatus === 'REJECTED';
 
   return (
@@ -240,6 +264,7 @@ export function OwnerApplicationPage() {
             <input
               type="tel"
               className="form-control"
+              placeholder="0901234567"
               value={contactPhone}
               onChange={(e) => setContactPhone(e.target.value)}
               required
@@ -247,6 +272,16 @@ export function OwnerApplicationPage() {
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+            <div className="form-group">
+              <label className="form-label">Tỉnh / Thành phố</label>
+              <input
+                type="text"
+                className="form-control"
+                value={province}
+                onChange={(e) => setProvince(e.target.value)}
+              />
+            </div>
+
             <div className="form-group">
               <label className="form-label">Quận / Huyện</label>
               <select
@@ -260,19 +295,20 @@ export function OwnerApplicationPage() {
                 <option value="Thanh Khê">Thanh Khê</option>
                 <option value="Cẩm Lệ">Cẩm Lệ</option>
                 <option value="Liên Chiểu">Liên Chiểu</option>
+                <option value="Hòa Vang">Hòa Vang</option>
               </select>
             </div>
+          </div>
 
-            <div className="form-group">
-              <label className="form-label">Phường / Xã</label>
-              <input
-                type="text"
-                className="form-control"
-                placeholder="Ví dụ: Hòa Cường Nam"
-                value={ward}
-                onChange={(e) => setWard(e.target.value)}
-              />
-            </div>
+          <div className="form-group">
+            <label className="form-label">Phường / Xã</label>
+            <input
+              type="text"
+              className="form-control"
+              placeholder="Ví dụ: Hòa Cường Nam"
+              value={ward}
+              onChange={(e) => setWard(e.target.value)}
+            />
           </div>
 
           <div className="form-group">
@@ -299,33 +335,61 @@ export function OwnerApplicationPage() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
               <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--sb-border)', backgroundColor: 'var(--sb-background)' }}>
                 <div style={{ fontWeight: 600, fontSize: '0.85rem', marginBottom: '8px' }}>1. Giấy phép đăng ký kinh doanh</div>
-                <img
-                  src={resolveAssetUrl(licenseDoc.fileUrl, licenseDoc.previewFallback)}
-                  alt="Giấy phép kinh doanh"
-                  style={{ width: '100%', height: '130px', objectFit: 'cover', borderRadius: '6px', marginBottom: '8px', border: '1px solid var(--sb-border)' }}
-                />
-                <div style={{ fontSize: '0.72rem', color: 'var(--sb-text-muted)', marginBottom: '8px', wordBreak: 'break-all' }}>
-                  Lưu DB: <code>{licenseDoc.fileUrl}</code>
-                </div>
+                {licenseDoc?.fileUrl ? (
+                  <>
+                    <img
+                      src={resolveAssetUrl(licenseDoc.fileUrl)}
+                      alt="Giấy phép kinh doanh"
+                      style={{ width: '100%', height: '130px', objectFit: 'cover', borderRadius: '6px', marginBottom: '8px', border: '1px solid var(--sb-border)' }}
+                    />
+                    <div style={{ fontSize: '0.72rem', color: 'var(--sb-text-muted)', marginBottom: '8px', wordBreak: 'break-all' }}>
+                      File: <code>{licenseDoc.fileUrl}</code>
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ height: '130px', borderRadius: '6px', border: '1px dashed var(--sb-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.8rem', color: 'var(--sb-text-muted)', marginBottom: '8px' }}>
+                    Chưa tải lên ảnh giấy phép
+                  </div>
+                )}
                 <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', width: '100%' }}>
-                  <Upload size={14} /> Chọn file ảnh Giấy phép KD
-                  <input type="file" accept="image/*" onChange={(e) => handleUploadDoc(e, 'BUSINESS_LICENSE')} style={{ display: 'none' }} />
+                  <Upload size={14} /> {uploadingType === 'BUSINESS_LICENSE' ? 'Đang tải...' : 'Chọn file ảnh Giấy phép KD'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    onChange={(e) => handleUploadDoc(e, 'BUSINESS_LICENSE')}
+                    disabled={uploadingType === 'BUSINESS_LICENSE'}
+                    style={{ display: 'none' }}
+                  />
                 </label>
               </div>
 
               <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--sb-border)', backgroundColor: 'var(--sb-background)' }}>
                 <div style={{ fontWeight: 600, fontSize: '0.85rem', marginBottom: '8px' }}>2. Mặt trước CCCD / CMND chủ sở hữu</div>
-                <img
-                  src={resolveAssetUrl(idCardDoc.fileUrl, idCardDoc.previewFallback)}
-                  alt="CCCD Mặt trước"
-                  style={{ width: '100%', height: '130px', objectFit: 'cover', borderRadius: '6px', marginBottom: '8px', border: '1px solid var(--sb-border)' }}
-                />
-                <div style={{ fontSize: '0.72rem', color: 'var(--sb-text-muted)', marginBottom: '8px', wordBreak: 'break-all' }}>
-                  Lưu DB: <code>{idCardDoc.fileUrl}</code>
-                </div>
+                {idCardDoc?.fileUrl ? (
+                  <>
+                    <img
+                      src={resolveAssetUrl(idCardDoc.fileUrl)}
+                      alt="CCCD Mặt trước"
+                      style={{ width: '100%', height: '130px', objectFit: 'cover', borderRadius: '6px', marginBottom: '8px', border: '1px solid var(--sb-border)' }}
+                    />
+                    <div style={{ fontSize: '0.72rem', color: 'var(--sb-text-muted)', marginBottom: '8px', wordBreak: 'break-all' }}>
+                      File: <code>{idCardDoc.fileUrl}</code>
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ height: '130px', borderRadius: '6px', border: '1px dashed var(--sb-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.8rem', color: 'var(--sb-text-muted)', marginBottom: '8px' }}>
+                    Chưa tải lên ảnh CCCD / CMND
+                  </div>
+                )}
                 <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', width: '100%' }}>
-                  <Upload size={14} /> Chọn file ảnh CCCD / CMND
-                  <input type="file" accept="image/*" onChange={(e) => handleUploadDoc(e, 'ID_CARD_FRONT')} style={{ display: 'none' }} />
+                  <Upload size={14} /> {uploadingType === 'ID_CARD_FRONT' ? 'Đang tải...' : 'Chọn file ảnh CCCD / CMND'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    onChange={(e) => handleUploadDoc(e, 'ID_CARD_FRONT')}
+                    disabled={uploadingType === 'ID_CARD_FRONT'}
+                    style={{ display: 'none' }}
+                  />
                 </label>
               </div>
             </div>
