@@ -83,21 +83,23 @@ export function OwnerLayout() {
   }
 
   return (
-    <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: 'var(--sb-background)' }}>
+    <div className="sb-dashboard-shell">
       <DashboardSidebar
         role="OWNER"
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
       />
 
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <div className="sb-dashboard-main-wrap">
         <DashboardHeader
           onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
           title="Cổng quản lý Chủ sân (Owner Portal)"
         />
 
-        <main style={{ flex: 1, padding: '24px', overflowY: 'auto' }}>
-          <Outlet />
+        <main className="sb-dashboard-main">
+          <div className="sb-dashboard-inner">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

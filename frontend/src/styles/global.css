@@ -1,5 +1,6 @@
 @import './tokens.css';
 @import './reset.css';
+@import './dashboard.css';
 
 /* Typography utilities */
 h1, .h1 {
@@ -100,9 +101,15 @@ p {
   border-radius: var(--sb-radius-md);
   font-size: 0.875rem;
   font-weight: 600;
-  transition: all var(--sb-transition);
+  transition: background-color var(--sb-transition), border-color var(--sb-transition), color var(--sb-transition), opacity var(--sb-transition);
   cursor: pointer;
   white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--sb-primary-600);
+  outline-offset: 2px;
 }
 
 .btn-lg {
@@ -327,6 +334,7 @@ textarea.form-control {
   width: 100%;
   max-height: 90vh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   box-shadow: var(--sb-shadow-lg);
   padding: var(--sb-space-6);
   position: relative;
