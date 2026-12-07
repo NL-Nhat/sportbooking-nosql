@@ -11,4 +11,10 @@ import java.util.List;
 public interface ReviewRepository extends MongoRepository<Review, String> {
 
     List<Review> findByFacilityIdInOrderByCreatedAtDesc(Collection<String> facilityIds);
+
+    List<Review> findAllByOrderByCreatedAtDesc();
+
+    List<Review> findByFacilityIdAndStatus(String facilityId, String status);
+
+    long countByStatus(String status);
 }
