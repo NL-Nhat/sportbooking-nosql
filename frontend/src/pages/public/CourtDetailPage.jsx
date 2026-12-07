@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { courtMockService } from '../../../mock/services/courtMockService.js';
-import { favoriteMockService } from '../../../mock/services/favoriteMockService.js';
+import { favoriteService } from '../../services/favoriteService.js';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { formatCurrency, formatDate, getDayName } from '../../utils/formatters.js';
@@ -44,7 +44,10 @@ export function CourtDetailPage() {
     });
 
     if (user) {
-      favoriteMockService.isFavorited(user._id, 'COURT', id).then(setIsFav);
+      favoriteService
+        .checkFavorite('COURT', id)
+        .then((res) => setIsFav(Boolean(res?.favorited)))
+        .catch(() => setIsFav(false));
     }
   }, [id, user]);
 
@@ -64,9 +67,19 @@ export function CourtDetailPage() {
       showToast('Vui lòng đăng nhập để lưu sân yêu thích.', 'warning');
       return;
     }
-    const newState = await favoriteMockService.toggleFavorite(user._id, 'COURT', id);
-    setIsFav(newState);
-    showToast(newState ? 'Đã thêm sân vào yêu thích!' : 'Đã bỏ yêu thích sân.', 'info');
+    try {
+      if (isFav) {
+        await favoriteService.deleteFavoriteByTarget('COURT', id);
+        setIsFav(false);
+        showToast('Đã bỏ yêu thích sân.', 'info');
+      } else {
+        await favoriteService.addFavorite('COURT', id);
+        setIsFav(true);
+        showToast('Đã thêm sân vào yêu thích!', 'success');
+      }
+    } catch (err) {
+      showToast(err.message || 'Không thể cập nhật trạng thái yêu thích.', 'error');
+    }
   };
 
   const handleSlotClick = (slot) => {

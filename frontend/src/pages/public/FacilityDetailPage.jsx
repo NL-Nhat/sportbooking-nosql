@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { facilityMockService } from '../../../mock/services/facilityMockService.js';
 import { courtMockService } from '../../../mock/services/courtMockService.js';
-import { favoriteMockService } from '../../../mock/services/favoriteMockService.js';
+import { favoriteService } from '../../services/favoriteService.js';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { formatCurrency, formatDate } from '../../utils/formatters.js';
@@ -40,7 +40,10 @@ export function FacilityDetailPage() {
     });
 
     if (user) {
-      favoriteMockService.isFavorited(user._id, 'FACILITY', id).then(setIsFav);
+      favoriteService
+        .checkFavorite('FACILITY', id)
+        .then((res) => setIsFav(Boolean(res?.favorited)))
+        .catch(() => setIsFav(false));
     }
   }, [id, user]);
 
@@ -49,9 +52,19 @@ export function FacilityDetailPage() {
       showToast('Vui lòng đăng nhập để lưu cơ sở yêu thích.', 'warning');
       return;
     }
-    const newState = await favoriteMockService.toggleFavorite(user._id, 'FACILITY', id);
-    setIsFav(newState);
-    showToast(newState ? 'Đã thêm vào cơ sở yêu thích!' : 'Đã bỏ yêu thích cơ sở.', 'info');
+    try {
+      if (isFav) {
+        await favoriteService.deleteFavoriteByTarget('FACILITY', id);
+        setIsFav(false);
+        showToast('Đã bỏ yêu thích cơ sở.', 'info');
+      } else {
+        await favoriteService.addFavorite('FACILITY', id);
+        setIsFav(true);
+        showToast('Đã thêm vào cơ sở yêu thích!', 'success');
+      }
+    } catch (err) {
+      showToast(err.message || 'Không thể cập nhật trạng thái yêu thích.', 'error');
+    }
   };
 
   if (loading) {
