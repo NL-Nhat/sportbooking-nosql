@@ -11,4 +11,10 @@ import java.util.List;
 public interface ComplaintRepository extends MongoRepository<Complaint, String> {
 
     List<Complaint> findByFacilityIdInOrderByCreatedAtDesc(Collection<String> facilityIds);
+
+    List<Complaint> findAllByOrderByCreatedAtDesc();
+
+    List<Complaint> findByStatusOrderByCreatedAtDesc(String status);
+
+    long countByStatus(String status);
 }

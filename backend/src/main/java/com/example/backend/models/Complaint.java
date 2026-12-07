@@ -1,5 +1,6 @@
 package com.example.backend.models;
 
+import com.example.backend.models.embedded.AdminResolution;
 import com.example.backend.models.embedded.ComplaintResponse;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -52,6 +53,8 @@ public class Complaint {
     private List<String> images;
 
     private ComplaintResponse response;
+
+    private AdminResolution adminResolution;
 
     private String status; // OPEN, IN_PROGRESS, RESOLVED, REJECTED, CLOSED
 
