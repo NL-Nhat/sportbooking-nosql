@@ -1,10 +1,13 @@
 package com.example.backend.controllers;
 
+import com.example.backend.dtos.auth.ChangePasswordRequest;
+import com.example.backend.dtos.auth.ForgotPasswordRequest;
 import com.example.backend.dtos.auth.LoginRequest;
 import com.example.backend.dtos.auth.LoginResponse;
 import com.example.backend.dtos.auth.RefreshTokenResponse;
 import com.example.backend.dtos.auth.RegisterRequest;
 import com.example.backend.dtos.auth.RegisterResponse;
+import com.example.backend.dtos.auth.ResetPasswordRequest;
 import com.example.backend.dtos.response.ApiSuccessResponse;
 import com.example.backend.security.JwtUtil;
 import com.example.backend.services.AuthService;
@@ -23,7 +26,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -102,6 +109,65 @@ public class AuthController {
                 .ok()
                 .header(HttpHeaders.SET_COOKIE, clearCookie.toString())
                 .body(ApiSuccessResponse.success("Đăng xuất thành công", null));
+    }
+
+    @PostMapping("/logout-all")
+    @Operation(summary = "Thu hồi toàn bộ phiên đăng nhập của tài khoản hiện tại")
+    public ResponseEntity<ApiSuccessResponse<Map<String, Integer>>> logoutAll(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorizationHeader,
+            @RequestParam(value = "keepCurrent", defaultValue = "false") boolean keepCurrent,
+            HttpServletRequest servletRequest
+    ) {
+        int revokedCount = authService.logoutAll(authorizationHeader, keepCurrent);
+        if (!keepCurrent) {
+            ResponseCookie clearCookie = buildRefreshTokenCookie("", 0, servletRequest.isSecure());
+            return ResponseEntity
+                    .ok()
+                    .header(HttpHeaders.SET_COOKIE, clearCookie.toString())
+                    .body(ApiSuccessResponse.success("Đã đăng xuất tất cả phiên đăng nhập thành công", Map.of("revokedCount", revokedCount)));
+        }
+        return ResponseEntity.ok(
+                ApiSuccessResponse.success("Đã đăng xuất khỏi tất cả các thiết bị khác", Map.of("revokedCount", revokedCount))
+        );
+    }
+
+    @PostMapping("/change-password")
+    @Operation(summary = "Đổi mật khẩu khi đang đăng nhập và thu hồi các phiên cũ")
+    public ResponseEntity<ApiSuccessResponse<Void>> changePassword(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorizationHeader,
+            @RequestBody ChangePasswordRequest request
+    ) {
+        authService.changePassword(authorizationHeader, request);
+        return ResponseEntity.ok(
+                ApiSuccessResponse.success("Đổi mật khẩu thành công. Các phiên đăng nhập cũ đã được thu hồi.", null)
+        );
+    }
+
+    @PostMapping("/forgot-password")
+    @Operation(summary = "Yêu cầu khôi phục mật khẩu qua email (Guest)")
+    public ResponseEntity<ApiSuccessResponse<Map<String, Object>>> forgotPassword(
+            @RequestBody ForgotPasswordRequest request
+    ) {
+        String demoResetToken = authService.requestPasswordReset(request);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("expiresInSeconds", 900);
+        if (demoResetToken != null) {
+            data.put("resetToken", demoResetToken);
+        }
+        return ResponseEntity.ok(
+                ApiSuccessResponse.success("Nếu email hợp lệ, hướng dẫn đặt lại mật khẩu đã được gửi.", data)
+        );
+    }
+
+    @PostMapping("/reset-password")
+    @Operation(summary = "Đặt lại mật khẩu mới bằng mã khôi phục một lần (Guest)")
+    public ResponseEntity<ApiSuccessResponse<Void>> resetPassword(
+            @RequestBody ResetPasswordRequest request
+    ) {
+        authService.resetPassword(request);
+        return ResponseEntity.ok(
+                ApiSuccessResponse.success("Đặt lại mật khẩu thành công. Vui lòng đăng nhập bằng mật khẩu mới.", null)
+        );
     }
 
     private ResponseCookie buildRefreshTokenCookie(String tokenValue, long maxAgeSeconds, boolean isSecureRequest) {

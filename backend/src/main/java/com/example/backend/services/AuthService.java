@@ -1,17 +1,23 @@
 package com.example.backend.services;
 
 import com.example.backend.dtos.auth.AuthUserDto;
+import com.example.backend.dtos.auth.ChangePasswordRequest;
+import com.example.backend.dtos.auth.ForgotPasswordRequest;
 import com.example.backend.dtos.auth.LoginRequest;
 import com.example.backend.dtos.auth.LoginResponse;
 import com.example.backend.dtos.auth.RefreshTokenResponse;
 import com.example.backend.dtos.auth.RegisterRequest;
 import com.example.backend.dtos.auth.RegisterResponse;
+import com.example.backend.dtos.auth.ResetPasswordRequest;
 import com.example.backend.dtos.response.ApiErrorResponse.FieldErrorDetail;
 import com.example.backend.exceptions.AppException;
 import com.example.backend.models.AuthSession;
+import com.example.backend.models.PasswordResetToken;
 import com.example.backend.models.User;
 import com.example.backend.repositories.AuthSessionRepository;
+import com.example.backend.repositories.PasswordResetTokenRepository;
 import com.example.backend.repositories.UserRepository;
+import com.example.backend.security.AuthHelper;
 import com.example.backend.security.JwtUtil;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -39,8 +45,10 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private final AuthSessionRepository authSessionRepository;
+    private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
+    private final AuthHelper authHelper;
 
     @Getter
     @RequiredArgsConstructor
@@ -309,6 +317,197 @@ public class AuthService {
                     }
                 });
             }
+        }
+    }
+
+    public void changePassword(String authorizationHeader, ChangePasswordRequest request) {
+        User user = authHelper.authenticateUser(authorizationHeader);
+        String currentSid = authHelper.extractSessionId(authorizationHeader);
+
+        if (request == null) {
+            throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Dữ liệu đổi mật khẩu không được để trống");
+        }
+
+        String currentPassword = request.getCurrentPassword() != null ? request.getCurrentPassword() : "";
+        String newPassword = request.getNewPassword() != null ? request.getNewPassword() : "";
+
+        List<FieldErrorDetail> errors = new ArrayList<>();
+        if (currentPassword.isEmpty()) {
+            errors.add(new FieldErrorDetail("currentPassword", "REQUIRED", "Mật khẩu hiện tại không được để trống"));
+        }
+        if (newPassword.isEmpty()) {
+            errors.add(new FieldErrorDetail("newPassword", "REQUIRED", "Mật khẩu mới không được để trống"));
+        } else if (newPassword.length() < 6 || newPassword.length() > 72) {
+            errors.add(new FieldErrorDetail("newPassword", "INVALID_LENGTH", "Mật khẩu mới phải có từ 6 đến 72 ký tự"));
+        }
+        if (!errors.isEmpty()) {
+            throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Dữ liệu đổi mật khẩu không hợp lệ", errors);
+        }
+
+        if (!passwordEncoder.matches(currentPassword, user.getPassword())) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_CURRENT_PASSWORD",
+                    "Mật khẩu hiện tại không chính xác",
+                    Collections.singletonList(new FieldErrorDetail("currentPassword", "INVALID", "Mật khẩu hiện tại không chính xác"))
+            );
+        }
+
+        if (passwordEncoder.matches(newPassword, user.getPassword())) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "PASSWORD_UNCHANGED",
+                    "Mật khẩu mới không được trùng với mật khẩu hiện tại",
+                    Collections.singletonList(new FieldErrorDetail("newPassword", "SAME_AS_OLD", "Mật khẩu mới phải khác mật khẩu hiện tại"))
+            );
+        }
+
+        Instant now = Instant.now();
+        user.setPassword(passwordEncoder.encode(newPassword));
+        user.setUpdatedAt(now);
+        userRepository.save(user);
+
+        // Thu hồi các phiên đăng nhập cũ trong auth_sessions (giữ lại phiên hiện tại nếu có)
+        List<AuthSession> activeSessions = authSessionRepository.findByUserIdAndRevokedAtIsNull(user.getId());
+        List<AuthSession> toRevoke = new ArrayList<>();
+        for (AuthSession s : activeSessions) {
+            if (currentSid == null || !currentSid.equals(s.getSessionId())) {
+                s.setRevokedAt(now);
+                toRevoke.add(s);
+            }
+        }
+        if (!toRevoke.isEmpty()) {
+            authSessionRepository.saveAll(toRevoke);
+        }
+    }
+
+    public int logoutAll(String authorizationHeader, boolean keepCurrentSession) {
+        User user = authHelper.authenticateUser(authorizationHeader);
+        String currentSid = keepCurrentSession ? authHelper.extractSessionId(authorizationHeader) : null;
+        Instant now = Instant.now();
+
+        List<AuthSession> activeSessions = authSessionRepository.findByUserIdAndRevokedAtIsNull(user.getId());
+        List<AuthSession> toRevoke = new ArrayList<>();
+        for (AuthSession s : activeSessions) {
+            if (currentSid == null || !currentSid.equals(s.getSessionId())) {
+                s.setRevokedAt(now);
+                toRevoke.add(s);
+            }
+        }
+        if (!toRevoke.isEmpty()) {
+            authSessionRepository.saveAll(toRevoke);
+        }
+        return toRevoke.size();
+    }
+
+    public String requestPasswordReset(ForgotPasswordRequest request) {
+        if (request == null || request.getEmail() == null || request.getEmail().trim().isEmpty()) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "Email không được để trống",
+                    Collections.singletonList(new FieldErrorDetail("email", "REQUIRED", "Vui lòng nhập địa chỉ email"))
+            );
+        }
+
+        String email = request.getEmail().trim().toLowerCase(Locale.ROOT);
+        if (!EMAIL_PATTERN.matcher(email).matches()) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "Địa chỉ email không đúng định dạng",
+                    Collections.singletonList(new FieldErrorDetail("email", "INVALID_FORMAT", "Địa chỉ email không đúng định dạng"))
+            );
+        }
+
+        Optional<User> userOpt = userRepository.findByEmail(email);
+        if (userOpt.isEmpty()) {
+            // Không tiết lộ email có tồn tại hay không (chống enumeration)
+            return null;
+        }
+
+        User user = userOpt.get();
+        Instant now = Instant.now();
+
+        // Vô hiệu hóa các reset token cũ chưa dùng của user này
+        List<PasswordResetToken> oldTokens = passwordResetTokenRepository.findByUserIdAndUsedAtIsNull(user.getId());
+        if (!oldTokens.isEmpty()) {
+            for (PasswordResetToken t : oldTokens) {
+                t.setUsedAt(now);
+            }
+            passwordResetTokenRepository.saveAll(oldTokens);
+        }
+
+        String rawToken = jwtUtil.generateOpaqueRefreshToken().substring(0, 32);
+        PasswordResetToken resetToken = PasswordResetToken.builder()
+                .userId(user.getId())
+                .tokenHash(jwtUtil.sha256Hex(rawToken))
+                .expiresAt(now.plusSeconds(900)) // 15 phút
+                .createdAt(now)
+                .build();
+        passwordResetTokenRepository.save(resetToken);
+        return rawToken;
+    }
+
+    public void resetPassword(ResetPasswordRequest request) {
+        if (request == null) {
+            throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Dữ liệu đặt lại mật khẩu không được để trống");
+        }
+
+        String rawToken = request.getToken() != null ? request.getToken().trim() : "";
+        String newPassword = request.getNewPassword() != null ? request.getNewPassword() : "";
+
+        List<FieldErrorDetail> errors = new ArrayList<>();
+        if (rawToken.isEmpty()) {
+            errors.add(new FieldErrorDetail("token", "REQUIRED", "Mã khôi phục mật khẩu không được để trống"));
+        }
+        if (newPassword.isEmpty()) {
+            errors.add(new FieldErrorDetail("newPassword", "REQUIRED", "Mật khẩu mới không được để trống"));
+        } else if (newPassword.length() < 6 || newPassword.length() > 72) {
+            errors.add(new FieldErrorDetail("newPassword", "INVALID_LENGTH", "Mật khẩu mới phải có từ 6 đến 72 ký tự"));
+        }
+        if (!errors.isEmpty()) {
+            throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Dữ liệu đặt lại mật khẩu không hợp lệ", errors);
+        }
+
+        String tokenHash = jwtUtil.sha256Hex(rawToken);
+        PasswordResetToken resetToken = passwordResetTokenRepository.findByTokenHash(tokenHash)
+                .orElseThrow(() -> new AppException(
+                        HttpStatus.BAD_REQUEST,
+                        "INVALID_RESET_TOKEN",
+                        "Mã đặt lại mật khẩu không hợp lệ hoặc đã hết hạn"
+                ));
+
+        Instant now = Instant.now();
+        if (resetToken.getUsedAt() != null || (resetToken.getExpiresAt() != null && resetToken.getExpiresAt().isBefore(now))) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "EXPIRED_RESET_TOKEN",
+                    "Mã đặt lại mật khẩu đã hết hạn hoặc đã được sử dụng"
+            );
+        }
+
+        User user = userRepository.findById(resetToken.getUserId())
+                .orElseThrow(() -> new AppException(
+                        HttpStatus.NOT_FOUND,
+                        "USER_NOT_FOUND",
+                        "Không tìm thấy tài khoản người dùng"
+                ));
+
+        user.setPassword(passwordEncoder.encode(newPassword));
+        user.setUpdatedAt(now);
+        userRepository.save(user);
+
+        resetToken.setUsedAt(now);
+        passwordResetTokenRepository.save(resetToken);
+
+        // Thu hồi toàn bộ phiên đăng nhập đang hoạt động của user
+        List<AuthSession> activeSessions = authSessionRepository.findByUserIdAndRevokedAtIsNull(user.getId());
+        if (!activeSessions.isEmpty()) {
+            for (AuthSession s : activeSessions) {
+                s.setRevokedAt(now);
+            }
+            authSessionRepository.saveAll(activeSessions);
         }
     }
 

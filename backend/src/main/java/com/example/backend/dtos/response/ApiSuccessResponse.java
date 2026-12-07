@@ -37,4 +37,15 @@ public class ApiSuccessResponse<T> {
                 .requestId("req_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12))
                 .build();
     }
+
+    public static <T> ApiSuccessResponse<T> success(String message, T data, Object meta) {
+        return ApiSuccessResponse.<T>builder()
+                .success(true)
+                .message(message)
+                .data(data)
+                .meta(meta)
+                .timestamp(Instant.now())
+                .requestId("req_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12))
+                .build();
+    }
 }
