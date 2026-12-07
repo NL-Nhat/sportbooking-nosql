@@ -2,36 +2,59 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { bookingMockService } from '../../../mock/services/bookingMockService.js';
-import { notificationMockService } from '../../../mock/services/notificationMockService.js';
+import { notificationService } from '../../services/notificationService.js';
+import { favoriteService } from '../../services/favoriteService.js';
 import { formatCurrency, formatDate } from '../../utils/formatters.js';
 import { StatusBadge } from '../../components/ui/StatusBadge.jsx';
 import { ROUTES } from '../../constants/routes.js';
-import { 
-  Calendar, 
-  MapPin, 
-  Clock, 
-  ArrowRight, 
-  Bell, 
-  Building2, 
-  Heart,
+import {
+  Calendar,
+  Clock,
+  Bell,
   ChevronRight
 } from 'lucide-react';
 
 export function AccountOverviewPage() {
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const [upcomingBookings, setUpcomingBookings] = useState([]);
   const [recentNotifs, setRecentNotifs] = useState([]);
+  const [favoriteCount, setFavoriteCount] = useState(0);
 
   useEffect(() => {
-    if (user) {
-      bookingMockService.getMyBookings(user._id).then((list) => {
-        setUpcomingBookings(list.slice(0, 3));
+    if (!user) return;
+    let active = true;
+
+    refreshUser();
+
+    bookingMockService
+      .getMyBookings(user._id)
+      .then((list) => {
+        if (active) setUpcomingBookings(list.slice(0, 3));
+      })
+      .catch(() => {});
+
+    notificationService
+      .getMyNotifications({ page: 0, size: 4 })
+      .then((res) => {
+        if (active) setRecentNotifs(res.items || []);
+      })
+      .catch(() => {
+        if (active) setRecentNotifs([]);
       });
-      notificationMockService.getByUser(user._id).then((notifs) => {
-        setRecentNotifs(notifs.slice(0, 4));
+
+    favoriteService
+      .getMyFavorites()
+      .then((list) => {
+        if (active) setFavoriteCount(list.length);
+      })
+      .catch(() => {
+        if (active) setFavoriteCount(0);
       });
-    }
-  }, [user]);
+
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
 
   return (
     <div>
@@ -43,7 +66,7 @@ export function AccountOverviewPage() {
       {/* Quick stats grid */}
       <div style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
         gap: '16px',
         marginBottom: '28px'
       }}>
@@ -51,6 +74,13 @@ export function AccountOverviewPage() {
           <div style={{ color: 'var(--sb-text-muted)', fontSize: '0.8rem', marginBottom: '4px' }}>Đơn sắp tới</div>
           <div style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--sb-primary-700)' }}>
             {upcomingBookings.length}
+          </div>
+        </div>
+
+        <div className="card" style={{ padding: '20px' }}>
+          <div style={{ color: 'var(--sb-text-muted)', fontSize: '0.8rem', marginBottom: '4px' }}>Mục yêu thích</div>
+          <div style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--sb-primary-700)' }}>
+            <Link to={ROUTES.FAVORITES} style={{ color: 'inherit' }}>{favoriteCount}</Link>
           </div>
         </div>
 
@@ -137,32 +167,38 @@ export function AccountOverviewPage() {
           </Link>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {recentNotifs.map((n) => (
-            <div key={n._id} style={{
-              padding: '12px',
-              borderBottom: '1px solid var(--sb-border-subtle)',
-              display: 'flex',
-              alignItems: 'start',
-              gap: '12px'
-            }}>
-              <div style={{
-                width: '8px',
-                height: '8px',
-                borderRadius: '50%',
-                backgroundColor: n.isRead ? 'transparent' : 'var(--sb-primary-600)',
-                marginTop: '6px'
-              }} />
-              <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 600, fontSize: '0.875rem', color: 'var(--sb-text-primary)' }}>{n.title}</div>
-                <div style={{ fontSize: '0.8rem', color: 'var(--sb-text-secondary)', marginTop: '2px' }}>{n.message}</div>
+        {recentNotifs.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '24px', color: 'var(--sb-text-muted)', fontSize: '0.875rem' }}>
+            Hiện chưa có thông báo mới nào.
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {recentNotifs.map((n) => (
+              <div key={n._id} style={{
+                padding: '12px',
+                borderBottom: '1px solid var(--sb-border-subtle)',
+                display: 'flex',
+                alignItems: 'start',
+                gap: '12px'
+              }}>
+                <div style={{
+                  width: '8px',
+                  height: '8px',
+                  borderRadius: '50%',
+                  backgroundColor: n.isRead ? 'transparent' : 'var(--sb-primary-600)',
+                  marginTop: '6px'
+                }} />
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 600, fontSize: '0.875rem', color: 'var(--sb-text-primary)' }}>{n.title}</div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--sb-text-secondary)', marginTop: '2px' }}>{n.message}</div>
+                </div>
+                <div style={{ fontSize: '0.725rem', color: 'var(--sb-text-muted)' }}>
+                  {formatDate(n.createdAt)}
+                </div>
               </div>
-              <div style={{ fontSize: '0.725rem', color: 'var(--sb-text-muted)' }}>
-                {formatDate(n.createdAt)}
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

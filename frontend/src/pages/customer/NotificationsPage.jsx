@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../contexts/AuthContext.jsx';
-import { notificationMockService } from '../../../mock/services/notificationMockService.js';
+import { notificationService } from '../../services/notificationService.js';
 import { formatDateTime } from '../../utils/formatters.js';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { EmptyState } from '../../components/ui/EmptyState.jsx';
-import { Bell, CheckCheck, Tag, CreditCard, Calendar, Info } from 'lucide-react';
+import { Bell, CheckCheck, Tag, CreditCard, Calendar, Info, Trash2 } from 'lucide-react';
 
 export function NotificationsPage() {
   const { user } = useAuth();
@@ -12,29 +12,53 @@ export function NotificationsPage() {
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const loadNotifications = () => {
-    if (user) {
-      setLoading(true);
-      notificationMockService.getByUser(user._id).then((data) => {
-        setNotifications(data);
-        setLoading(false);
-      });
+  const loadNotifications = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    try {
+      const result = await notificationService.getMyNotifications({ page: 0, size: 50 });
+      setNotifications(result.items);
+    } catch (err) {
+      showToast(err.message || 'Không thể tải danh sách thông báo.', 'error');
+    } finally {
+      setLoading(false);
     }
-  };
+  }, [user, showToast]);
 
   useEffect(() => {
     loadNotifications();
-  }, [user]);
+  }, [loadNotifications]);
 
   const handleMarkAsRead = async (id) => {
-    await notificationMockService.markAsRead(id);
-    loadNotifications();
+    try {
+      await notificationService.markAsRead(id);
+      setNotifications((prev) =>
+        prev.map((n) => (n._id === id ? { ...n, isRead: true } : n))
+      );
+    } catch (err) {
+      showToast(err.message || 'Không thể đánh dấu đã đọc.', 'error');
+    }
   };
 
   const handleMarkAllRead = async () => {
-    await notificationMockService.markAllAsRead(user._id);
-    showToast('Đã đánh dấu tất cả thông báo là đã đọc.', 'success');
-    loadNotifications();
+    try {
+      await notificationService.markAllAsRead();
+      showToast('Đã đánh dấu tất cả thông báo là đã đọc.', 'success');
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    } catch (err) {
+      showToast(err.message || 'Không thể đánh dấu đọc tất cả.', 'error');
+    }
+  };
+
+  const handleDelete = async (e, id) => {
+    e.stopPropagation();
+    try {
+      await notificationService.deleteNotification(id);
+      setNotifications((prev) => prev.filter((n) => n._id !== id));
+      showToast('Đã xóa thông báo.', 'info');
+    } catch (err) {
+      showToast(err.message || 'Không thể xóa thông báo.', 'error');
+    }
   };
 
   const getIcon = (type) => {
@@ -60,7 +84,7 @@ export function NotificationsPage() {
           <p>Cập nhật đơn đặt sân, thanh toán, hoàn tiền, khiếu nại và thông báo tài khoản</p>
         </div>
 
-        {notifications.some(n => !n.isRead) && (
+        {notifications.some((n) => !n.isRead) && (
           <button onClick={handleMarkAllRead} className="btn btn-secondary btn-sm" style={{ gap: '6px' }}>
             <CheckCheck size={16} /> Đánh dấu đã đọc tất cả
           </button>
@@ -107,13 +131,24 @@ export function NotificationsPage() {
               </div>
 
               <div style={{ flex: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px', gap: '8px' }}>
                   <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--sb-text-primary)' }}>
                     {n.title}
                   </div>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>
-                    {formatDateTime(n.createdAt)}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>
+                      {formatDateTime(n.createdAt)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDelete(e, n._id)}
+                      style={{ color: 'var(--sb-text-muted)', padding: '2px' }}
+                      title="Xóa thông báo"
+                      aria-label="Xóa thông báo"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 </div>
                 <div style={{ fontSize: '0.85rem', color: 'var(--sb-text-secondary)', lineHeight: 1.5 }}>
                   {n.message}
