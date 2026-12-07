@@ -1,80 +1,93 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { complaintMockService } from '../../../mock/services/complaintMockService.js';
-import StatusBadge from '../../components/ui/StatusBadge';
-import Pagination from '../../components/ui/Pagination';
-import EmptyState from '../../components/ui/EmptyState';
-import { AlertCircle, Search, Filter, Eye } from 'lucide-react';
-import { formatDateTime } from '../../utils/formatters';
+import { adminComplaintService } from '../../services/adminComplaintService.js';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue.js';
+import { useToast } from '../../contexts/ToastContext.jsx';
+import StatusBadge from '../../components/ui/StatusBadge.jsx';
+import Pagination from '../../components/ui/Pagination.jsx';
+import EmptyState from '../../components/ui/EmptyState.jsx';
+import TableSkeleton from '../../components/ui/TableSkeleton.jsx';
+import { AlertCircle, Search, Eye } from 'lucide-react';
+import { formatDateTime } from '../../utils/formatters.js';
 
 export default function AdminComplaintsPage() {
+  const { showToast } = useToast();
   const [complaints, setComplaints] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [isFetching, setIsFetching] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearch = useDebouncedValue(searchTerm, 250);
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [page, setPage] = useState(1);
+  const [totalElements, setTotalElements] = useState(0);
+  const reqSeqRef = useRef(0);
+  const pageSize = 10;
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
+    setIsFetching(true);
     try {
-      const data = await complaintMockService.getAll();
-      setComplaints(data);
+      const result = await adminComplaintService.getComplaints({
+        keyword: debouncedSearch,
+        status: statusFilter,
+        page: page - 1,
+        size: pageSize
+      });
+      if (seq !== reqSeqRef.current) return;
+      setComplaints(result.items);
+      setTotalElements(result.meta?.totalElements ?? result.items.length);
     } catch (err) {
-      console.error(err);
+      if (seq === reqSeqRef.current) {
+        showToast(err.message || 'Không thể tải danh sách khiếu nại.', 'error');
+      }
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setInitialLoading(false);
+        setIsFetching(false);
+      }
     }
-  };
+  }, [debouncedSearch, statusFilter, page, showToast]);
 
   useEffect(() => {
     loadData();
-  }, []);
-
-  const filtered = complaints.filter(c => {
-    const q = searchTerm.toLowerCase();
-    const matchSearch = 
-      c.subject.toLowerCase().includes(q) ||
-      (c.user?.fullName && c.user.fullName.toLowerCase().includes(q)) ||
-      (c.facility?.name && c.facility.name.toLowerCase().includes(q));
-
-    const matchStatus = statusFilter === 'ALL' || c.status === statusFilter;
-    return matchSearch && matchStatus;
-  });
-
-  const pageSize = 10;
-  const paginated = filtered.slice((page - 1) * pageSize, page * pageSize);
+  }, [loadData]);
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
+      <div className="sb-page-header">
         <div>
-          <h1 style={{ fontSize: '24px', fontWeight: 700, margin: '0 0 6px 0' }}>Quản lý khiếu nại & phản ánh</h1>
-          <p style={{ margin: 0, color: 'var(--color-text-secondary)', fontSize: '14px' }}>
-            Tiếp nhận và giải quyết các khiếu nại từ người dùng và chủ sân ({complaints.length} khiếu nại)
+          <h1 className="sb-page-title">Quản lý khiếu nại & phản ánh</h1>
+          <p className="sb-page-subtitle sb-tabular">
+            Tiếp nhận và phân xử các khiếu nại giữa khách hàng và chủ sân ({totalElements} khiếu nại)
           </p>
         </div>
       </div>
 
       {/* Filter Card */}
-      <div className="card" style={{ padding: '16px', marginBottom: '20px' }}>
+      <div className="card" style={{ padding: '16px 20px', marginBottom: '20px' }}>
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
           <div style={{ flex: '1 1 240px', position: 'relative' }}>
-            <Search size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)' }} />
-            <input 
-              type="text" 
+            <Search size={18} aria-hidden="true" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--sb-text-muted)', pointerEvents: 'none' }} />
+            <input
+              type="search"
+              name="complaintSearch"
+              autoComplete="off"
+              aria-label="Tìm khiếu nại theo tiêu đề, người gửi, cơ sở hoặc mã đơn"
               className="form-control"
-              placeholder="Tìm theo tiêu đề, người gửi, cơ sở..." 
+              placeholder="Tìm theo tiêu đề, người gửi, cơ sở, mã đơn…"
               value={searchTerm}
-              onChange={e => { setSearchTerm(e.target.value); setPage(1); }}
-              style={{ paddingLeft: '38px' }}
+              onChange={(e) => { setSearchTerm(e.target.value); setPage(1); }}
+              style={{ width: '100%', paddingLeft: '38px' }}
             />
           </div>
 
-          <div style={{ width: '180px' }}>
-            <select 
-              className="form-control" 
-              value={statusFilter} 
-              onChange={e => { setStatusFilter(e.target.value); setPage(1); }}
+          <div style={{ width: '210px' }}>
+            <select
+              aria-label="Lọc khiếu nại theo trạng thái"
+              className="form-control"
+              value={statusFilter}
+              onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
+              style={{ width: '100%' }}
             >
               <option value="ALL">Tất cả trạng thái</option>
               <option value="OPEN">Mới gửi (OPEN)</option>
@@ -88,91 +101,97 @@ export default function AdminComplaintsPage() {
       </div>
 
       {/* Complaints Table */}
-      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-        {paginated.length === 0 ? (
-          <EmptyState 
-            icon={AlertCircle}
-            title="Không tìm thấy khiếu nại nào"
-            description="Hãy thử thay đổi điều kiện tìm kiếm."
-          />
-        ) : (
-          <div className="table-responsive">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Tiêu đề khiếu nại</th>
-                  <th>Người khiếu nại</th>
-                  <th>Liên quan cơ sở / Đơn</th>
-                  <th>Thời gian gửi</th>
-                  <th>Trạng thái</th>
-                  <th style={{ textAlign: 'right' }}>Thao tác</th>
-                </tr>
-              </thead>
-              <tbody>
-                {paginated.map(comp => (
-                  <tr key={comp._id}>
-                    <td>
-                      <div style={{ fontWeight: 600, color: 'var(--color-text-main)' }}>
-                        {comp.subject}
-                      </div>
-                      <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', maxWidth: '300px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {comp.content}
-                      </div>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 500, fontSize: '13px' }}>
-                        {comp.user?.fullName || 'Người dùng'}
-                      </div>
-                      <div style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>
-                        {comp.user?.phoneNumber || comp.user?.email || ''}
-                      </div>
-                    </td>
-                    <td>
-                      {comp.facility && (
-                        <div style={{ fontSize: '13px', fontWeight: 500 }}>
-                          {comp.facility.name}
-                        </div>
-                      )}
-                      {comp.booking && (
-                        <div style={{ fontSize: '12px', color: 'var(--color-primary)' }}>
-                          Đơn #{comp.booking.bookingCode}
-                        </div>
-                      )}
-                      {!comp.facility && !comp.booking && (
-                        <span style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>Khiếu nại chung</span>
-                      )}
-                    </td>
-                    <td>
-                      <div style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>
-                        {formatDateTime(comp.createdAt)}
-                      </div>
-                    </td>
-                    <td>
-                      <StatusBadge status={comp.status} />
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      <Link 
-                        to={`/admin/complaints/${comp._id}`}
-                        className="btn btn-sm btn-primary"
-                        style={{ padding: '6px 12px' }}
-                      >
-                        <Eye size={14} />
-                        <span>Xử lý</span>
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+      <div className="card sb-data-region" style={{ padding: '20px' }}>
+        {isFetching && !initialLoading && <div className="sb-fetch-bar" aria-hidden="true" />}
 
-        <Pagination 
-          currentPage={page}
-          totalItems={filtered.length}
-          pageSize={pageSize}
-          onPageChange={setPage}
-        />
+        <div className={`sb-data-region-body${isFetching && !initialLoading ? ' is-fetching' : ''}`}>
+          {initialLoading ? (
+            <TableSkeleton rows={5} columns={6} />
+          ) : complaints.length === 0 ? (
+            <EmptyState
+              icon={AlertCircle}
+              title="Không tìm thấy khiếu nại nào"
+              description="Hãy thử thay đổi điều kiện tìm kiếm."
+            />
+          ) : (
+            <div className="table-wrapper" tabIndex={0} role="region" aria-label="Bảng danh sách khiếu nại">
+              <table className="sb-table">
+                <thead>
+                  <tr>
+                    <th>Tiêu đề khiếu nại</th>
+                    <th>Người khiếu nại</th>
+                    <th>Liên quan cơ sở / Đơn</th>
+                    <th>Thời gian gửi</th>
+                    <th>Trạng thái</th>
+                    <th style={{ textAlign: 'right' }}>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {complaints.map((comp) => (
+                    <tr key={comp._id}>
+                      <td>
+                        <div style={{ fontWeight: 600, color: 'var(--sb-text-primary)' }}>
+                          {comp.subject}
+                        </div>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--sb-text-muted)', maxWidth: '300px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {comp.content}
+                        </div>
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 500, fontSize: '0.85rem' }}>
+                          {comp.user?.fullName || 'Người dùng'}
+                        </div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>
+                          {comp.user?.phone || comp.user?.email || ''}
+                        </div>
+                      </td>
+                      <td>
+                        {comp.facility && (
+                          <div style={{ fontSize: '0.85rem', fontWeight: 500 }}>
+                            {comp.facility.name}
+                          </div>
+                        )}
+                        {comp.booking && (
+                          <div style={{ fontSize: '0.78rem', color: 'var(--sb-primary-700)' }}>
+                            Đơn #{comp.booking.bookingCode}
+                          </div>
+                        )}
+                        {!comp.facility && !comp.booking && (
+                          <span style={{ fontSize: '0.78rem', color: 'var(--sb-text-muted)' }}>Khiếu nại chung</span>
+                        )}
+                      </td>
+                      <td className="sb-tabular">
+                        <div style={{ fontSize: '0.78rem', color: 'var(--sb-text-muted)' }}>
+                          {formatDateTime(comp.createdAt)}
+                        </div>
+                      </td>
+                      <td>
+                        <StatusBadge status={comp.status} />
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <Link
+                          to={`/admin/complaints/${comp._id}`}
+                          className="btn btn-sm btn-primary"
+                          style={{ padding: '0 12px' }}
+                        >
+                          <Eye size={14} aria-hidden="true" />
+                          <span>Xử lý</span>
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <Pagination
+            currentPage={page}
+            totalItems={totalElements}
+            pageSize={pageSize}
+            onPageChange={setPage}
+          />
+        </div>
       </div>
     </div>
   );
