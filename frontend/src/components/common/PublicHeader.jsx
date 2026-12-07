@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { useToast } from '../../contexts/ToastContext.jsx';
-import { notificationMockService } from '../../../mock/services/notificationMockService.js';
+import { notificationService } from '../../services/notificationService.js';
+import { resolveAssetUrl } from '../../utils/fileUploadHelper.js';
 import { Logo } from './Logo.jsx';
 import { ROUTES } from '../../constants/routes.js';
 import { Bell, User, Heart, Calendar, LogOut, Menu, X, Shield, LayoutDashboard } from 'lucide-react';
@@ -17,10 +18,29 @@ export function PublicHeader() {
   const [userDropdown, setUserDropdown] = useState(false);
 
   useEffect(() => {
-    if (user) {
-      notificationMockService.getUnreadCount(user._id).then(setUnreadCount);
+    if (!user) {
+      setUnreadCount(0);
+      return;
     }
-  }, [user]);
+    let active = true;
+    const fetchUnread = () => {
+      notificationService
+        .getUnreadCount()
+        .then((count) => {
+          if (active) setUnreadCount(count);
+        })
+        .catch(() => {
+          if (active) setUnreadCount(0);
+        });
+    };
+
+    fetchUnread();
+    window.addEventListener('sb:notifications-updated', fetchUnread);
+    return () => {
+      active = false;
+      window.removeEventListener('sb:notifications-updated', fetchUnread);
+    };
+  }, [user, location.pathname]);
 
   const navLinks = [
     { label: 'Trang chủ', path: ROUTES.HOME },
@@ -155,7 +175,7 @@ export function PublicHeader() {
                   aria-label="Tài khoản cá nhân"
                 >
                   <img
-                    src={user.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80'}
+                    src={resolveAssetUrl(user.avatar, 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80')}
                     alt={user.fullName}
                     style={{ width: '32px', height: '32px', borderRadius: '50%', objectFit: 'cover' }}
                   />

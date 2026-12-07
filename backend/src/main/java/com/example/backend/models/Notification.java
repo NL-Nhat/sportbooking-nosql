@@ -37,6 +37,8 @@ public class Notification {
 
     private String type; // BOOKING, PAYMENT, REFUND, OWNER, COMPLAINT, SYSTEM
 
+    private String referenceType; // BOOKING, PAYMENT, OWNER_APPLICATION, FACILITY, COMPLAINT, REVIEW, SYSTEM
+
     @Field(targetType = FieldType.OBJECT_ID)
     private String referenceId;
 
