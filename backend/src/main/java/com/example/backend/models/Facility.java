@@ -54,6 +54,10 @@ public class Facility {
 
     private String status; // PENDING, APPROVED, REJECTED, SUSPENDED, INACTIVE
 
+    private Double avgRating;
+
+    private Integer reviewCount;
+
     @CreatedDate
     private Instant createdAt;
 

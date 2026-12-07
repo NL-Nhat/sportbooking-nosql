@@ -12,4 +12,10 @@ public interface FacilityRepository extends MongoRepository<Facility, String> {
     List<Facility> findByOwnerIdOrderByCreatedAtDesc(String ownerId);
 
     List<Facility> findByOwnerIdAndStatusOrderByCreatedAtDesc(String ownerId, String status);
+
+    List<Facility> findAllByOrderByCreatedAtDesc();
+
+    List<Facility> findByStatusOrderByCreatedAtDesc(String status);
+
+    long countByStatus(String status);
 }
