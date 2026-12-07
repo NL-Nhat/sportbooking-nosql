@@ -192,69 +192,69 @@
 ### B. Danh sách các chức năng nhỏ chi tiết (Theo đúng thứ tự thực hiện)
 
 - **Bước 1: Quản lý Hồ sơ cá nhân, Upload Avatar, Đổi mật khẩu & Quên mật khẩu (`users`, `auth_sessions`)**
-  - [ ] Làm API lấy thông tin hồ sơ cá nhân hiện tại (`GET /api/v1/users/me`): trích xuất `userId` từ JWT Access Token, trả về thông tin đầy đủ (`id`, `fullName`, `email`, `phone`, `avatar`, `address`, `roles`, `ownerStatus`, `status`).
-  - [ ] Làm API cập nhật thông tin cá nhân (`PATCH /api/v1/users/me`): cho phép sửa `fullName`, `phone`, `address` (`province`, `district`, `ward`, `detail`), kiểm tra trùng `phone` (`409 Conflict`) nếu đổi sang SĐT mới.
-  - [ ] Làm API upload và cập nhật ảnh đại diện (`POST /api/v1/users/me/avatar` hoặc dùng `POST /api/v1/uploads/image`): kiểm tra ảnh (`jpg`, `png`, `webp`) <= 5MB, **lưu file ảnh vật lý trực tiếp vào thư mục `frontend/public/uploads/<timestamp>_<randomId>_<fileName>`** và cập nhật đường dẫn `/uploads/<tên_file>` vào `users.avatar` (không dùng `localStorage`).
-  - [ ] Làm API đổi mật khẩu khi đang đăng nhập (`POST /api/v1/auth/change-password`): kiểm tra `currentPassword` khớp với BCrypt hash trong DB, mã hóa `newPassword` (6–72 ký tự) và thu hồi các phiên đăng nhập cũ trong `auth_sessions`.
-  - [ ] Làm API yêu cầu quên mật khẩu (`POST /api/v1/auth/forgot-password`) và đặt lại mật khẩu (`POST /api/v1/auth/reset-password`).
-  - [ ] Kết nối giao diện Hồ sơ khách hàng (`/account/profile` — `ProfilePage.jsx`), Hồ sơ chủ sân (`/owner/profile` — `OwnerProfilePage.jsx`) và Quên mật khẩu (`/forgot-password` — `ForgotPasswordPage.jsx`) với API thật.
+  - [x] Làm API lấy thông tin hồ sơ cá nhân hiện tại (`GET /api/v1/users/me`): trích xuất `userId` từ JWT Access Token, trả về thông tin đầy đủ (`id`, `fullName`, `email`, `phone`, `avatar`, `address`, `roles`, `ownerStatus`, `status`).
+  - [x] Làm API cập nhật thông tin cá nhân (`PATCH /api/v1/users/me`): cho phép sửa `fullName`, `phone`, `address` (`province`, `district`, `ward`, `detail`), kiểm tra trùng `phone` (`409 Conflict`) nếu đổi sang SĐT mới.
+  - [x] Làm API upload và cập nhật ảnh đại diện (`POST /api/v1/users/me/avatar` hoặc dùng `POST /api/v1/uploads/image`): kiểm tra ảnh (`jpg`, `png`, `webp`) <= 5MB, **lưu file ảnh vật lý trực tiếp vào thư mục `frontend/public/uploads/<timestamp>_<randomId>_<fileName>`** và cập nhật đường dẫn `/uploads/<tên_file>` vào `users.avatar` (không dùng `localStorage`).
+  - [x] Làm API đổi mật khẩu khi đang đăng nhập (`POST /api/v1/auth/change-password`): kiểm tra `currentPassword` khớp với BCrypt hash trong DB, mã hóa `newPassword` (6–72 ký tự) và thu hồi các phiên đăng nhập cũ trong `auth_sessions`.
+  - [x] Làm API yêu cầu quên mật khẩu (`POST /api/v1/auth/forgot-password`) và đặt lại mật khẩu (`POST /api/v1/auth/reset-password`).
+  - [x] Kết nối giao diện Hồ sơ khách hàng (`/account/profile` — `ProfilePage.jsx`), Hồ sơ chủ sân (`/owner/profile` — `OwnerProfilePage.jsx`) và Quên mật khẩu (`/forgot-password` — `ForgotPasswordPage.jsx`) với API thật.
 
 - **Bước 2: Admin Quản lý Danh mục Môn thể thao (`sports_categories`)**
-  - [ ] Làm API Admin lấy toàn bộ danh mục môn thể thao (`GET /api/v1/admin/categories`): hỗ trợ tìm kiếm theo tên/mã (`code`) và lọc theo trạng thái (`ACTIVE`, `INACTIVE`).
-  - [ ] Làm API Admin thêm môn thể thao mới (`POST /api/v1/admin/categories`): chuẩn hóa `code` viết hoa (`FOOTBALL`, `BADMINTON`, `TENNIS`, `PICKLEBALL`, ...), kiểm tra trùng `code` (`409 Conflict`), lưu `name`, `code`, `description`, `icon`, `status = "ACTIVE"`.
-  - [ ] Làm API Admin cập nhật thông tin môn thể thao & đổi trạng thái Ẩn/Hiện (`PATCH /api/v1/admin/categories/{id}`).
-  - [ ] Kết nối giao diện Quản lý danh mục của Admin (`/admin/categories` — `AdminCategoriesPage.jsx`) với API thật.
+  - [x] Làm API Admin lấy toàn bộ danh mục môn thể thao (`GET /api/v1/admin/categories`): hỗ trợ tìm kiếm theo tên/mã (`code`) và lọc theo trạng thái (`ACTIVE`, `INACTIVE`).
+  - [x] Làm API Admin thêm môn thể thao mới (`POST /api/v1/admin/categories`): chuẩn hóa `code` viết hoa (`FOOTBALL`, `BADMINTON`, `TENNIS`, `PICKLEBALL`, ...), kiểm tra trùng `code` (`409 Conflict`), lưu `name`, `code`, `description`, `icon`, `status = "ACTIVE"`.
+  - [x] Làm API Admin cập nhật thông tin môn thể thao & đổi trạng thái Ẩn/Hiện (`PATCH /api/v1/admin/categories/{id}`).
+  - [x] Kết nối giao diện Quản lý danh mục của Admin (`/admin/categories` — `AdminCategoriesPage.jsx`) với API thật.
 
 - **Bước 3: Luồng liên kết Đăng ký làm Chủ sân & Admin Xét duyệt Hồ sơ Chủ sân (`owner_applications`, `users`)**
-  - [ ] Làm API cho Khách hàng xem trạng thái hồ sơ đăng ký Chủ sân của mình (`GET /api/v1/owner-applications/me`).
-  - [ ] Làm API cho Khách hàng gửi hồ sơ đăng ký trở thành Chủ sân (`POST /api/v1/owner-applications`):
+  - [x] Làm API cho Khách hàng xem trạng thái hồ sơ đăng ký Chủ sân của mình (`GET /api/v1/owner-applications/me`).
+  - [x] Làm API cho Khách hàng gửi hồ sơ đăng ký trở thành Chủ sân (`POST /api/v1/owner-applications`):
     - Kiểm tra user chưa phải là `OWNER` và không có hồ sơ nào đang `PENDING`.
     - Tải ảnh giấy tờ xác minh (CCCD, Giấy phép kinh doanh) lên thư mục vật lý `frontend/public/uploads/` qua `POST /api/v1/uploads/image` và lưu đường dẫn `/uploads/<timestamp>_<randomId>_<fileName>` vào mảng `documents`.
     - Lưu `businessName`, `businessAddress`, `contactPhone` và `documents`.
     - Tạo bản ghi `owner_applications` (`status = "PENDING"`) và cập nhật `users.ownerStatus = "PENDING"`.
-  - [ ] Làm API cho Admin lấy danh sách hồ sơ đăng ký Chủ sân (`GET /api/v1/admin/owner-applications`, lọc theo `status`, tìm kiếm, phân trang) và xem chi tiết hồ sơ (`GET /api/v1/admin/owner-applications/{id}`).
-  - [ ] Làm API cho Admin **Phê duyệt** hồ sơ Chủ sân (`POST /api/v1/admin/owner-applications/{id}/approve`):
+  - [x] Làm API cho Admin lấy danh sách hồ sơ đăng ký Chủ sân (`GET /api/v1/admin/owner-applications`, lọc theo `status`, tìm kiếm, phân trang) và xem chi tiết hồ sơ (`GET /api/v1/admin/owner-applications/{id}`).
+  - [x] Làm API cho Admin **Phê duyệt** hồ sơ Chủ sân (`POST /api/v1/admin/owner-applications/{id}/approve`):
     - Cập nhật `owner_applications`: `status = "APPROVED"`, `reviewedBy = adminId`, `reviewedAt = Instant.now()`.
     - Cập nhật `users`: thêm `"OWNER"` vào mảng `roles` (thành `["CUSTOMER", "OWNER"]`) và đặt `ownerStatus = "APPROVED"`.
-  - [ ] Làm API cho Admin **Từ chối** hồ sơ Chủ sân (`POST /api/v1/admin/owner-applications/{id}/reject`): bắt buộc nhập lý do `rejectionReason`, cập nhật `status = "REJECTED"` ở cả `owner_applications` và `users.ownerStatus`.
-  - [ ] Kết nối cả 3 trang Frontend: trang Khách nộp hồ sơ (`/account/owner-application` — `OwnerApplicationPage.jsx`), trang Admin danh sách hồ sơ (`/admin/owner-applications` — `AdminOwnerApplicationsPage.jsx`) và Chi tiết hồ sơ (`/admin/owner-applications/:id` — `AdminOwnerAppDetailPage.jsx`) với API thật.
+  - [x] Làm API cho Admin **Từ chối** hồ sơ Chủ sân (`POST /api/v1/admin/owner-applications/{id}/reject`): bắt buộc nhập lý do `rejectionReason`, cập nhật `status = "REJECTED"` ở cả `owner_applications` và `users.ownerStatus`.
+  - [x] Kết nối cả 3 trang Frontend: trang Khách nộp hồ sơ (`/account/owner-application` — `OwnerApplicationPage.jsx`), trang Admin danh sách hồ sơ (`/admin/owner-applications` — `AdminOwnerApplicationsPage.jsx`) và Chi tiết hồ sơ (`/admin/owner-applications/:id` — `AdminOwnerAppDetailPage.jsx`) với API thật.
 
 - **Bước 4: Admin Xét duyệt / Từ chối Cơ sở thể thao mới của Chủ sân (`facilities`)**
   - [x] Thiết kế giao diện trang Admin Xét duyệt Cơ sở thể thao (`/admin/facilities` — `AdminFacilitiesPage.jsx`): hiển thị danh sách cơ sở mới do Chủ sân tạo đang ở trạng thái `PENDING`, lọc theo trạng thái (`PENDING`, `APPROVED`, `REJECTED`, `SUSPENDED`, `INACTIVE`), xem chi tiết hình ảnh/tọa độ/tiện ích và nút Phê duyệt / Từ chối.
-  - [ ] Làm API Admin lấy danh sách toàn bộ cơ sở thể thao để xét duyệt (`GET /api/v1/admin/facilities?status=PENDING&keyword=...`).
-  - [ ] Làm API Admin **Phê duyệt** cơ sở thể thao mới (`PATCH /api/v1/admin/facilities/{id}/approve`): chuyển `facilities.status` từ `"PENDING"` sang `"APPROVED"` để cơ sở bắt đầu hoạt động và hiển thị công khai.
-  - [ ] Làm API Admin **Từ chối** cơ sở thể thao (`PATCH /api/v1/admin/facilities/{id}/reject`): chuyển `facilities.status` sang `"REJECTED"`.
-  - [ ] Kết nối trang `/admin/facilities` (`AdminFacilitiesPage.jsx`) với API thật.
+  - [x] Làm API Admin lấy danh sách toàn bộ cơ sở thể thao để xét duyệt (`GET /api/v1/admin/facilities?status=PENDING&keyword=...`).
+  - [x] Làm API Admin **Phê duyệt** cơ sở thể thao mới (`PATCH /api/v1/admin/facilities/{id}/approve`): chuyển `facilities.status` từ `"PENDING"` sang `"APPROVED"` để cơ sở bắt đầu hoạt động và hiển thị công khai.
+  - [x] Làm API Admin **Từ chối** cơ sở thể thao (`PATCH /api/v1/admin/facilities/{id}/reject`): chuyển `facilities.status` sang `"REJECTED"`.
+  - [x] Kết nối trang `/admin/facilities` (`AdminFacilitiesPage.jsx`) với API thật.
 
 - **Bước 5: Admin Quản lý Danh sách Người dùng & Khóa / Mở khóa Tài khoản (`users`, `auth_sessions`)**
-  - [ ] Làm API Admin lấy danh sách người dùng (`GET /api/v1/admin/users`): tìm kiếm theo `fullName`, `email`, `phone`; lọc theo vai trò (`CUSTOMER`, `OWNER`, `ADMIN`) và trạng thái (`ACTIVE`, `INACTIVE`, `BANNED`); phân trang.
-  - [ ] Làm API Admin xem chi tiết người dùng (`GET /api/v1/admin/users/{id}`).
-  - [ ] Làm API Admin khóa hoặc mở khóa tài khoản (`PATCH /api/v1/admin/users/{id}/status`):
+  - [x] Làm API Admin lấy danh sách người dùng (`GET /api/v1/admin/users`): tìm kiếm theo `fullName`, `email`, `phone`; lọc theo vai trò (`CUSTOMER`, `OWNER`, `ADMIN`) và trạng thái (`ACTIVE`, `INACTIVE`, `BANNED`); phân trang.
+  - [x] Làm API Admin xem chi tiết người dùng (`GET /api/v1/admin/users/{id}`).
+  - [x] Làm API Admin khóa hoặc mở khóa tài khoản (`PATCH /api/v1/admin/users/{id}/status`):
     - Không cho phép Admin tự khóa chính mình.
     - Khi chuyển sang `"BANNED"` hoặc `"INACTIVE"`, tự động thu hồi toàn bộ các phiên đăng nhập đang hoạt động của user đó trong bảng `auth_sessions` (`revokedAt = Instant.now()`).
-  - [ ] Kết nối giao diện Quản lý người dùng (`/admin/users` — `AdminUsersPage.jsx`) với API thật.
+  - [x] Kết nối giao diện Quản lý người dùng (`/admin/users` — `AdminUsersPage.jsx`) với API thật.
 
 - **Bước 6: Admin Kiểm duyệt & Ẩn / Hiện Đánh giá vi phạm (`reviews`, `facilities`)**
-  - [ ] Làm API Admin lấy danh sách toàn bộ đánh giá trên hệ thống (`GET /api/v1/admin/reviews`): lọc theo số sao (`rating`), trạng thái (`VISIBLE`, `HIDDEN`), cơ sở (`facilityId`), phân trang.
-  - [ ] Làm API Admin đổi trạng thái Ẩn / Hiện đánh giá (`PATCH /api/v1/admin/reviews/{id}/status`): khi ẩn hoặc hiện lại đánh giá, tự động tính lại `avgRating` và `reviewCount` của cơ sở (`facilities`) tương ứng.
-  - [ ] Kết nối giao diện Kiểm duyệt đánh giá của Admin (`/admin/reviews` — `AdminReviewsPage.jsx`) với API thật.
+  - [x] Làm API Admin lấy danh sách toàn bộ đánh giá trên hệ thống (`GET /api/v1/admin/reviews`): lọc theo số sao (`rating`), trạng thái (`VISIBLE`, `HIDDEN`), cơ sở (`facilityId`), phân trang.
+  - [x] Làm API Admin đổi trạng thái Ẩn / Hiện đánh giá (`PATCH /api/v1/admin/reviews/{id}/status`): khi ẩn hoặc hiện lại đánh giá, tự động tính lại `avgRating` và `reviewCount` của cơ sở (`facilities`) tương ứng.
+  - [x] Kết nối giao diện Kiểm duyệt đánh giá của Admin (`/admin/reviews` — `AdminReviewsPage.jsx`) với API thật.
 
 - **Bước 7: Admin Phân xử & Giải quyết Khiếu nại (`complaints`)**
-  - [ ] Làm API Admin lấy danh sách toàn bộ khiếu nại trên sàn (`GET /api/v1/admin/complaints`, lọc theo `status`: `OPEN`, `IN_PROGRESS`, `RESOLVED`, `REJECTED`, `CLOSED`) và xem chi tiết khiếu nại (`GET /api/v1/admin/complaints/{id}`).
-  - [ ] Làm API Admin cập nhật quyết định xử lý khiếu nại (`POST /api/v1/admin/complaints/{id}/resolve`): lưu vào sub-document `adminResolution: { resolvedBy: adminId, decision, note, resolvedAt: Instant.now() }` và cập nhật `status` (`RESOLVED`, `REJECTED` hoặc `CLOSED`).
-  - [ ] Kết nối 2 trang Khiếu nại của Admin (`/admin/complaints` — `AdminComplaintsPage.jsx` và `/admin/complaints/:id` — `AdminComplaintDetailPage.jsx`) với API thật.
+  - [x] Làm API Admin lấy danh sách toàn bộ khiếu nại trên sàn (`GET /api/v1/admin/complaints`, lọc theo `status`: `OPEN`, `IN_PROGRESS`, `RESOLVED`, `REJECTED`, `CLOSED`) và xem chi tiết khiếu nại (`GET /api/v1/admin/complaints/{id}`).
+  - [x] Làm API Admin cập nhật quyết định xử lý khiếu nại (`POST /api/v1/admin/complaints/{id}/resolve`): lưu vào sub-document `adminResolution: { resolvedBy: adminId, decision, note, resolvedAt: Instant.now() }` và cập nhật `status` (`RESOLVED`, `REJECTED` hoặc `CLOSED`).
+  - [x] Kết nối 2 trang Khiếu nại của Admin (`/admin/complaints` — `AdminComplaintsPage.jsx` và `/admin/complaints/:id` — `AdminComplaintDetailPage.jsx`) với API thật.
 
 - **Bước 8: Quản lý Danh sách Cơ sở & Sân Yêu thích (`favorites`)** *(Chức năng độc lập nhận thêm)*
-  - [ ] Làm API lấy danh sách Cơ sở & Sân yêu thích của người dùng (`GET /api/v1/favorites?targetType=FACILITY|COURT`): đính kèm thông tin chi tiết của Cơ sở (`facilities`) hoặc Sân (`courts`).
-  - [ ] Làm API thêm vào danh sách yêu thích (`POST /api/v1/favorites`) và xóa khỏi yêu thích (`DELETE /api/v1/favorites/{id}`).
-  - [ ] Kết nối trang Yêu thích (`/account/favorites` — `FavoritesPage.jsx`) và nút Trái tim trên trang Chi tiết cơ sở / Chi tiết sân với API thật.
+  - [x] Làm API lấy danh sách Cơ sở & Sân yêu thích của người dùng (`GET /api/v1/favorites?targetType=FACILITY|COURT`): đính kèm thông tin chi tiết của Cơ sở (`facilities`) hoặc Sân (`courts`).
+  - [x] Làm API thêm vào danh sách yêu thích (`POST /api/v1/favorites`) và xóa khỏi yêu thích (`DELETE /api/v1/favorites/{id}`).
+  - [x] Kết nối trang Yêu thích (`/account/favorites` — `FavoritesPage.jsx`) và nút Trái tim trên trang Chi tiết cơ sở / Chi tiết sân với API thật.
 
 - **Bước 9: Hệ thống Thông báo, Trang Tổng quan Tài khoản & Dashboard Thống kê Admin (`notifications`)**
-  - [ ] Xây dựng `NotificationService.createNotification(userId, type, title, body, referenceType, referenceId)` dùng chung toàn hệ thống để tạo thông báo khi Đặt sân, Thanh toán, Duyệt hồ sơ Chủ sân, Duyệt cơ sở thể thao hoặc Giải quyết khiếu nại.
-  - [ ] Làm API lấy danh sách thông báo của người dùng hiện tại (`GET /api/v1/notifications`) và đếm số thông báo chưa đọc (`GET /api/v1/notifications/unread-count`).
-  - [ ] Làm API đánh dấu đã đọc 1 thông báo (`PATCH /api/v1/notifications/{id}/read`) và đánh dấu đọc tất cả (`POST /api/v1/notifications/read-all`).
-  - [ ] Kết nối chuông thông báo trên `PublicHeader.jsx`, trang Thông báo (`/account/notifications` — `NotificationsPage.jsx`) và trang Tổng quan tài khoản (`/account` — `AccountOverviewPage.jsx`) với API thật, xóa `notificationMockService`.
-  - [ ] Làm API Thống kê tổng quan cho Admin Dashboard (`GET /api/v1/admin/dashboard/summary`): đếm người dùng theo vai trò, hồ sơ Chủ sân chờ duyệt (`PENDING`), cơ sở mới chờ duyệt (`PENDING`), môn thể thao, đánh giá và khiếu nại; kết nối trang `/admin` (`AdminDashboardPage.jsx`).
+  - [x] Xây dựng `NotificationService.createNotification(userId, type, title, body, referenceType, referenceId)` dùng chung toàn hệ thống để tạo thông báo khi Đặt sân, Thanh toán, Duyệt hồ sơ Chủ sân, Duyệt cơ sở thể thao hoặc Giải quyết khiếu nại.
+  - [x] Làm API lấy danh sách thông báo của người dùng hiện tại (`GET /api/v1/notifications`) và đếm số thông báo chưa đọc (`GET /api/v1/notifications/unread-count`).
+  - [x] Làm API đánh dấu đã đọc 1 thông báo (`PATCH /api/v1/notifications/{id}/read`) và đánh dấu đọc tất cả (`POST /api/v1/notifications/read-all`).
+  - [x] Kết nối chuông thông báo trên `PublicHeader.jsx`, trang Thông báo (`/account/notifications` — `NotificationsPage.jsx`) và trang Tổng quan tài khoản (`/account` — `AccountOverviewPage.jsx`) với API thật, xóa `notificationMockService`.
+  - [x] Làm API Thống kê tổng quan cho Admin Dashboard (`GET /api/v1/admin/dashboard/summary`): đếm người dùng theo vai trò, hồ sơ Chủ sân chờ duyệt (`PENDING`), cơ sở mới chờ duyệt (`PENDING`), môn thể thao, đánh giá và khiếu nại; kết nối trang `/admin` (`AdminDashboardPage.jsx`).
 
 ---
 
