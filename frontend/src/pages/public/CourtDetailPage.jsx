@@ -1,7 +1,11 @@
 
 import React, { useState, useEffect } from 'react';
 
-import { useParams, Link } from 'react-router-dom';
+import {
+  useParams,
+  useSearchParams,
+  Link
+} from 'react-router-dom';
 
 import { publicCourtService } from '../../services/publicCourtService.js';
 
@@ -55,6 +59,30 @@ function getToday() {
   const day = parts.find(p => p.type === 'day').value;
 
   return `${year}-${month}-${day}`;
+}
+// Kiểm tra ngày truyền từ trang tìm kiếm
+function getPreferredDate(value) {
+
+  const today = getToday();
+
+  // Kiểm tra định dạng ngày
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return today;
+  }
+
+  const date = new Date(`${value}T00:00:00Z`);
+
+  // Kiểm tra ngày không hợp lệ
+  if (Number.isNaN(date.getTime())) {
+    return today;
+  }
+
+  if (date.toISOString().slice(0, 10) !== value) {
+    return today;
+  }
+
+  // Không sử dụng ngày trong quá khứ
+  return value >= today ? value : today;
 }
 
 // Chuyển tên thuộc tính sân sang tiếng Việt
@@ -311,6 +339,13 @@ function FavoriteCourtButton({ courtId }) {
 export function CourtDetailPage() {
 
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
+
+const requestedDate = searchParams.get('date') || '';
+
+const requestedTime = searchParams.get('time') || '';
+
+const preferredDate = getPreferredDate(requestedDate);
 
   const { user } = useAuth();
 
@@ -327,10 +362,23 @@ export function CourtDetailPage() {
   const [retry, setRetry] = useState(0);
 
   // Ngày muốn đặt sân
-  const [selectedDate, setSelectedDate] = useState(getToday);
+  const [selectedDate, setSelectedDate] = useState(preferredDate);
 
   // Hình ảnh đang hiển thị
   const [selectedImage, setSelectedImage] = useState(0);
+  // Cập nhật ngày khi thay đổi sân hoặc URL
+useEffect(() => {
+
+  setSelectedDate(preferredDate);
+
+}, [id, preferredDate]);
+
+// Giờ mong muốn chưa phải khung giờ đã được đặt
+const preferredTime =
+  selectedDate === requestedDate &&
+  /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(requestedTime)
+    ? requestedTime
+    : '';
 
   // Lấy thông tin chi tiết sân từ Backend
   useEffect(() => {
@@ -346,8 +394,6 @@ export function CourtDetailPage() {
     setCourt(null);
 
     setSelectedImage(0);
-
-    setSelectedDate(getToday());
 
     publicCourtService.getById(id)
 
@@ -1455,8 +1501,21 @@ export function CourtDetailPage() {
                 </p>
 
               )}
+              {preferredTime && (
 
+                      <p style={{
+                        fontSize: '0.85rem',
+                        color: 'var(--sb-text-secondary)'
+                      }}>
+
+                        Giờ mong muốn: {preferredTime}
+                        {' '}(chưa xác nhận sân trống)
+
+                      </p>
+
+                    )}
               {isOperatingDate && timeSlots.length > 0 && (
+                
 
                 <div style={{
                   display: 'flex',
@@ -1638,6 +1697,11 @@ export function CourtDetailPage() {
                 ['Cơ sở', facility?.name],
                 ['Môn thể thao', sportName],
                 ['Ngày muốn đặt', formatDate(selectedDate)],
+
+                ...(preferredTime
+                  ? [['Giờ mong muốn', preferredTime]]
+                  : []),
+
                 ['Khung giờ', 'Chưa chọn'],
                 ['Tổng tiền', 'Chưa xác định']
               ].map(([label, value]) => (

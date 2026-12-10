@@ -59,6 +59,22 @@ export function SearchPage() {
 
   const selectedTime =
     searchParams.get('time') || '';
+    // Giữ ngày giờ mong muốn khi mở chi tiết sân
+  const detailParams = new URLSearchParams();
+
+  if (selectedDate) {
+    detailParams.set('date', selectedDate);
+  }
+
+  if (selectedTime) {
+    detailParams.set('time', selectedTime);
+  }
+
+  const detailQuery = detailParams.toString();
+
+  // Tạo đường dẫn đến trang chi tiết sân
+  const courtDetailUrl = (courtId) =>
+    `/courts/${courtId}${detailQuery ? `?${detailQuery}` : ''}`;
 
   // Phân trang giao diện bắt đầu từ 1
   const pageParam = Number(searchParams.get('page'));
@@ -979,7 +995,7 @@ export function SearchPage() {
                         }}>
 
                           <Link
-                            to={`/courts/${court._id}`}
+                            to={courtDetailUrl(court._id)}
                             style={{
                               color: 'var(--sb-text-primary)'
                             }}
