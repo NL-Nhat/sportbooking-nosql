@@ -323,7 +323,7 @@ export function FacilityListPage() {
                     fontSize: '0.75rem',
                     fontWeight: 600
                   }}>
-                    Cơ sở đã được duyệt
+                    {fac.courtCount ?? 0} sân đang hoạt động
                   </div>
 
                 </div>
@@ -396,6 +396,15 @@ export function FacilityListPage() {
                     overflow: 'hidden'
                   }}>
                     {fac.description}
+                  </p>
+                  <p style={{
+                      fontWeight: 700,
+                      color: 'var(--sb-primary-600)',
+                      marginBottom: '16px'
+                  }}>
+                      {fac.priceMin != null
+                          ? `Giá từ ${Number(fac.priceMin).toLocaleString('vi-VN')} đ/slot`
+                          : 'Chưa cập nhật giá'}
                   </p>
 
                   {/* Tien ich */}
