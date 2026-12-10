@@ -29,11 +29,24 @@
 
 ### B. Danh sách các chức năng nhỏ chi tiết (Theo đúng thứ tự thực hiện)
 
+- 
 - **Bước 1: Trang chủ, Danh sách & Chi tiết Cơ sở thể thao (`facilities`, `sports_categories`, `courts`)**
-  - [ ] Làm API lấy danh sách môn thể thao đang hoạt động (`GET /api/v1/categories`, lọc `status = "ACTIVE"`) để hiển thị ở Trang chủ và thanh bộ lọc.
-  - [ ] Làm API lấy danh sách cơ sở thể thao công khai (`GET /api/v1/facilities`, lọc `status = "ACTIVE"`): hỗ trợ tìm kiếm theo tên/địa chỉ, lọc theo quận/huyện (`district`), môn thể thao (`categoryId`), tiện ích (`amenity`), sắp xếp theo điểm đánh giá (`avgRating`) và phân trang.
-  - [ ] Làm API xem chi tiết một cơ sở thể thao (`GET /api/v1/facilities/{id}`): trả về thông tin cơ sở, danh sách ảnh, tiện ích, tọa độ bản đồ và danh sách các sân con (`courts` đang `ACTIVE`) thuộc cơ sở đó.
-  - [ ] Kết nối giao diện Trang chủ (`/` — `HomePage.jsx`), Danh sách cơ sở (`/facilities` — `FacilityListPage.jsx`) và Chi tiết cơ sở (`/facilities/:id` — `FacilityDetailPage.jsx`) với API thật, xóa dữ liệu mock.
+  - [x] Sử dụng API lấy danh sách môn thể thao đang hoạt động (`GET /api/v1/categories`, lọc `status = "ACTIVE"`) để hiển thị ở Trang chủ và thanh bộ lọc.
+  - [x] Làm API lấy danh sách cơ sở thể thao công khai (`GET /api/v1/facilities`, lọc `status = "APPROVED"`): hỗ trợ tìm kiếm theo tên/địa chỉ, lọc theo quận/huyện (`district`), môn thể thao (`categoryId`), tiện ích (`amenity`), sắp xếp theo điểm đánh giá (`avgRating`) và phân trang.
+  - [x] Làm API xem chi tiết một cơ sở thể thao (`GET /api/v1/facilities/{id}`): trả về thông tin cơ sở, danh sách ảnh, tiện ích, tọa độ bản đồ và danh sách các sân con (`courts` có trạng thái `AVAILABLE` và danh mục môn thể thao đang `ACTIVE`) thuộc cơ sở đó.
+  - [x] Kết nối giao diện Trang chủ (`/` — `HomePage.jsx`), Danh sách cơ sở (`/facilities` — `FacilityListPage.jsx`) và Chi tiết cơ sở (`/facilities/:id` — `FacilityDetailPage.jsx`) với API thật, loại bỏ việc sử dụng dữ liệu mock tại các trang này.
+  - [x] Bổ sung hiển thị số lượng sân đang hoạt động, giá thuê tham khảo và khung giờ hoạt động tổng quát từ MongoDB.
+  - [x] Bổ sung xử lý trạng thái tải dữ liệu, lỗi API và trường hợp không có kết quả.
+  - [x] Tích hợp với API yêu thích có sẵn, giữ nguyên chức năng của Thành viên 3.
+  - [x] Bổ sung 8 trường hợp kiểm thử đơn vị trong `PublicFacilityServiceTest.java`.
+  - [x] Kiểm tra đóng gói Frontend bằng `npm run build` thành công.
+
+  **Ghi chú:**
+  - Sử dụng trạng thái `APPROVED` cho cơ sở và `AVAILABLE` cho sân theo cấu trúc Model hiện tại của dự án.
+  - Giá thuê hiển thị là giá tham khảo; giá chính xác theo từng khung giờ sẽ được xử lý tại Bước 3.
+  - Chức năng tìm kiếm và chi tiết sân sẽ tiếp tục được tích hợp tại Bước 2.
+  - Danh sách đánh giá sẽ được tích hợp tại Bước 8.
+  - Không thay đổi cấu trúc Database, Model, Repository và các chức năng thuộc phân hệ OWNER, ADMIN.
 
 - **Bước 2: Tìm kiếm, Lọc Sân đa tiêu chí & Xem Chi tiết Sân (`courts`, `operating_hours`, `price_rules`)**
   - [ ] Làm API tìm kiếm và lọc sân thể thao (`GET /api/v1/courts`): lọc theo từ khóa (`keyword`), môn thể thao (`categoryId` / `sportCode`), cơ sở (`facilityId`), quận/huyện (`district`), khoảng giá (`minPrice`, `maxPrice`), sắp xếp và phân trang.
