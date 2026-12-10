@@ -1,175 +1,765 @@
+
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import { courtMockService } from '../../../mock/services/courtMockService.js';
+
+import { useParams, Link } from 'react-router-dom';
+
+import { publicCourtService } from '../../services/publicCourtService.js';
+
 import { favoriteService } from '../../services/favoriteService.js';
+
 import { useAuth } from '../../contexts/AuthContext.jsx';
+
 import { useToast } from '../../contexts/ToastContext.jsx';
-import { formatCurrency, formatDate, getDayName } from '../../utils/formatters.js';
+
+import {
+  formatCurrency,
+  formatDate,
+  getDayName
+} from '../../utils/formatters.js';
+
 import { resolveAssetUrl } from '../../utils/fileUploadHelper.js';
-import { 
-  MapPin, 
-  Clock, 
-  Star, 
-  Heart, 
-  Calendar, 
-  CheckCircle, 
-  AlertCircle, 
-  ShieldCheck, 
+
+import { EmptyState } from '../../components/ui/EmptyState.jsx';
+
+import {
+  MapPin,
+  Clock,
+  Star,
+  Heart,
+  Calendar,
+  ShieldCheck,
   Users,
   Sun,
-  Zap,
   ArrowRight,
-  Info
+  Info,
+  Building2,
+  Trophy,
+  CheckCircle,
+  MessageSquare
 } from 'lucide-react';
 
-export function CourtDetailPage() {
-  const { id } = useParams();
-  const navigate = useNavigate();
-  const { user, isAuthenticated } = useAuth();
-  const { showToast } = useToast();
+// Lấy ngày hiện tại theo múi giờ Việt Nam
+function getToday() {
 
-  const [court, setCourt] = useState(null);
-  const [selectedDate, setSelectedDate] = useState('2026-11-04');
-  const [slots, setSlots] = useState([]);
-  const [selectedSlots, setSelectedSlots] = useState([]);
-  const [isFav, setIsFav] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [slotsLoading, setSlotsLoading] = useState(false);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date());
 
-  useEffect(() => {
-    setLoading(true);
-    courtMockService.getById(id).then((data) => {
-      setCourt(data);
-      setLoading(false);
-    });
+  const year = parts.find(p => p.type === 'year').value;
 
-    if (user) {
-      favoriteService
-        .checkFavorite('COURT', id)
-        .then((res) => setIsFav(Boolean(res?.favorited)))
-        .catch(() => setIsFav(false));
-    }
-  }, [id, user]);
+  const month = parts.find(p => p.type === 'month').value;
 
-  useEffect(() => {
-    if (court && selectedDate) {
-      setSlotsLoading(true);
-      setSelectedSlots([]);
-      courtMockService.getAvailableSlots(court._id, selectedDate).then((slotData) => {
-        setSlots(slotData);
-        setSlotsLoading(false);
-      });
-    }
-  }, [court, selectedDate]);
+  const day = parts.find(p => p.type === 'day').value;
 
-  const handleToggleFavorite = async () => {
-    if (!isAuthenticated) {
-      showToast('Vui lòng đăng nhập để lưu sân yêu thích.', 'warning');
-      return;
-    }
-    try {
-      if (isFav) {
-        await favoriteService.deleteFavoriteByTarget('COURT', id);
-        setIsFav(false);
-        showToast('Đã bỏ yêu thích sân.', 'info');
-      } else {
-        await favoriteService.addFavorite('COURT', id);
-        setIsFav(true);
-        showToast('Đã thêm sân vào yêu thích!', 'success');
-      }
-    } catch (err) {
-      showToast(err.message || 'Không thể cập nhật trạng thái yêu thích.', 'error');
-    }
-  };
+  return `${year}-${month}-${day}`;
+}
 
-  const handleSlotClick = (slot) => {
-    if (selectedSlots.some((s) => s.id === slot.id)) {
-      setSelectedSlots(selectedSlots.filter((s) => s.id !== slot.id));
-    } else {
-      setSelectedSlots([...selectedSlots, slot].sort((a, b) => a.start.localeCompare(b.start)));
-    }
-  };
+// Chuyển tên thuộc tính sân sang tiếng Việt
+const attributeLabels = {
 
-  const totalAmount = selectedSlots.reduce((sum, s) => sum + s.price, 0);
-  const depositAmount = Math.round(totalAmount * 0.2);
+  surfaceType: 'Mặt sân',
 
-  const handleProceedCheckout = () => {
-    if (selectedSlots.length === 0) {
-      showToast('Vui lòng chọn ít nhất một khung giờ còn trống trước khi tiếp tục.', 'warning');
-      return;
-    }
-    if (!isAuthenticated) {
-      showToast('Vui lòng đăng nhập để tiến hành đặt sân.', 'info');
-      navigate(`/login?redirect=/courts/${court._id}`);
-      return;
-    }
+  indoor: 'Không gian sân',
 
-    // Lưu mảng slot được chọn vào sessionStorage để checkout nhận chính xác
-    sessionStorage.setItem('sb_checkout_slots', JSON.stringify(selectedSlots));
-    sessionStorage.setItem('sb_checkout_date', selectedDate);
-    navigate(`/checkout/${court._id}?date=${selectedDate}`);
-  };
+  lighting: 'Hệ thống chiếu sáng',
 
-  if (loading) {
-    return <div style={{ textAlign: 'center', padding: '80px' }}>Đang tải thông tin sân thể thao...</div>;
+  size: 'Kích thước sân',
+
+  courtSize: 'Kích thước sân',
+
+  courtType: 'Loại sân',
+
+  airConditioned: 'Điều hòa',
+
+  roof: 'Mái che'
+
+};
+
+// Chuyển tên tiện ích sang tiếng Việt
+const amenityLabels = {
+
+  PARKING: 'Bãi đỗ xe',
+
+  CHANGING_ROOM: 'Phòng thay đồ',
+
+  WIFI: 'Wi-Fi',
+
+  SHOWER: 'Phòng tắm',
+
+  RESTROOM: 'Nhà vệ sinh',
+
+  CANTEEN: 'Căn tin'
+
+};
+
+// Hiển thị giá trị thuộc tính
+function formatAttribute(key, value) {
+
+  if (value === null || value === undefined) {
+    return 'Chưa cập nhật';
   }
 
-  if (!court) {
+  if (key === 'indoor') {
+
+    if (value === true) {
+      return 'Trong nhà';
+    }
+
+    if (value === false) {
+      return 'Ngoài trời';
+    }
+  }
+
+  if (typeof value === 'boolean') {
+    return value ? 'Có' : 'Không';
+  }
+
+  if (Array.isArray(value)) {
+    return value.join(', ');
+  }
+
+  if (typeof value === 'object') {
+    return JSON.stringify(value);
+  }
+
+  return String(value);
+}
+
+// Nút yêu thích sử dụng API có sẵn
+function FavoriteCourtButton({ courtId }) {
+
+  const { user, isAuthenticated } = useAuth();
+
+  const { showToast } = useToast();
+
+  const [isFav, setIsFav] = useState(false);
+
+  const [favoriteLoading, setFavoriteLoading] = useState(false);
+
+  const [favoriteError, setFavoriteError] = useState(false);
+
+  useEffect(() => {
+
+    let active = true;
+
+    setIsFav(false);
+    setFavoriteError(false);
+
+    if (!user) {
+
+      setFavoriteLoading(false);
+
+      return () => {
+        active = false;
+      };
+    }
+
+    setFavoriteLoading(true);
+
+    favoriteService.checkFavorite('COURT', courtId)
+
+      .then((response) => {
+
+        if (active) {
+          setIsFav(Boolean(response?.favorited));
+        }
+
+      })
+
+      .catch(() => {
+
+        if (active) {
+          setFavoriteError(true);
+        }
+
+      })
+
+      .finally(() => {
+
+        if (active) {
+          setFavoriteLoading(false);
+        }
+
+      });
+
+    return () => {
+      active = false;
+    };
+
+  }, [courtId, user]);
+
+  // Thêm hoặc bỏ yêu thích sân
+  const handleToggleFavorite = async () => {
+
+    if (!isAuthenticated) {
+
+      showToast(
+        'Vui lòng đăng nhập để lưu sân yêu thích.',
+        'warning'
+      );
+
+      return;
+    }
+
+    setFavoriteLoading(true);
+
+    try {
+
+      // Kiểm tra lại trạng thái nếu lần tải trước bị lỗi
+      let currentFavorite = isFav;
+
+      if (favoriteError) {
+
+        const response = await favoriteService.checkFavorite(
+          'COURT',
+          courtId
+        );
+
+        currentFavorite = Boolean(response?.favorited);
+
+        setFavoriteError(false);
+      }
+
+      if (currentFavorite) {
+
+        await favoriteService.deleteFavoriteByTarget(
+          'COURT',
+          courtId
+        );
+
+        setIsFav(false);
+
+        showToast('Đã bỏ yêu thích sân.', 'info');
+
+      } else {
+
+        await favoriteService.addFavorite(
+          'COURT',
+          courtId
+        );
+
+        setIsFav(true);
+
+        showToast(
+          'Đã thêm sân vào yêu thích!',
+          'success'
+        );
+
+      }
+
+    } catch (err) {
+
+      showToast(
+        err.message || 'Không thể cập nhật yêu thích.',
+        'error'
+      );
+
+    } finally {
+
+      setFavoriteLoading(false);
+
+    }
+  };
+
+  return (
+
+    <button
+
+      type="button"
+
+      className={`btn ${
+        isFav ? 'btn-danger' : 'btn-secondary'
+      }`}
+
+      disabled={favoriteLoading}
+
+      onClick={handleToggleFavorite}
+
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px'
+      }}
+
+    >
+
+      <Heart
+        size={18}
+        fill={isFav ? 'currentColor' : 'none'}
+      />
+
+      {favoriteLoading
+
+        ? 'Đang xử lý...'
+
+        : isFav
+
+          ? 'Đã yêu thích'
+
+          : 'Yêu thích'
+
+      }
+
+    </button>
+
+  );
+}
+
+export function CourtDetailPage() {
+
+  const { id } = useParams();
+
+  const { user } = useAuth();
+
+  // Dữ liệu sân
+  const [court, setCourt] = useState(null);
+
+  // Trạng thái giao diện
+  const [loading, setLoading] = useState(true);
+
+  const [error, setError] = useState('');
+
+  const [errorStatus, setErrorStatus] = useState(null);
+
+  const [retry, setRetry] = useState(0);
+
+  // Ngày muốn đặt sân
+  const [selectedDate, setSelectedDate] = useState(getToday);
+
+  // Hình ảnh đang hiển thị
+  const [selectedImage, setSelectedImage] = useState(0);
+
+  // Lấy thông tin chi tiết sân từ Backend
+  useEffect(() => {
+
+    let active = true;
+
+    setLoading(true);
+
+    setError('');
+
+    setErrorStatus(null);
+
+    setCourt(null);
+
+    setSelectedImage(0);
+
+    setSelectedDate(getToday());
+
+    publicCourtService.getById(id)
+
+      .then((data) => {
+
+        if (active) {
+          setCourt(data);
+        }
+
+      })
+
+      .catch((err) => {
+
+        if (active) {
+
+          setError(
+            err.message || 'Không thể tải thông tin sân.'
+          );
+
+          setErrorStatus(err.status);
+
+        }
+
+      })
+
+      .finally(() => {
+
+        if (active) {
+          setLoading(false);
+        }
+
+      });
+
+    return () => {
+      active = false;
+    };
+
+  }, [id, retry]);
+
+  // Đang tải dữ liệu
+  if (loading) {
+
     return (
-      <div className="container" style={{ padding: '60px 0', textAlign: 'center' }}>
-        <h2>Không tìm thấy sân thể thao này</h2>
-        <Link to="/search" className="btn btn-primary" style={{ marginTop: '16px' }}>
-          Tìm sân khác
-        </Link>
+
+      <div style={{
+        textAlign: 'center',
+        padding: '80px'
+      }}>
+
+        Đang tải thông tin sân thể thao...
+
       </div>
+
     );
   }
 
+  // Xử lý lỗi API
+  if (error || !court) {
+
+    const notFound =
+      errorStatus === 404 || errorStatus === 400;
+
+    return (
+
+      <div
+        className="container"
+        style={{ padding: '60px 0' }}
+      >
+
+        <EmptyState
+
+          title={
+            notFound
+
+              ? 'Không tìm thấy sân thể thao'
+
+              : 'Không thể tải thông tin sân'
+          }
+
+          description={
+            error || 'Sân không tồn tại hoặc không còn hoạt động.'
+          }
+
+          action={
+
+            <div style={{
+              display: 'flex',
+              justifyContent: 'center',
+              gap: '12px',
+              flexWrap: 'wrap'
+            }}>
+
+              {!notFound && (
+
+                <button
+
+                  className="btn btn-primary btn-sm"
+
+                  onClick={() => setRetry(n => n + 1)}
+
+                >
+
+                  Thử lại
+
+                </button>
+
+              )}
+
+              <Link
+                to="/search"
+                className="btn btn-secondary btn-sm"
+              >
+
+                Tìm sân khác
+
+              </Link>
+
+            </div>
+
+          }
+
+        />
+
+      </div>
+
+    );
+  }
+
+  // Dữ liệu cơ sở
+  const facility = court.facility;
+
+  const category = court.category;
+
+  const attributes = court.attributes ?? {};
+
+  const operatingHours = court.operatingHours;
+
+  const priceRules = court.priceRules ?? [];
+
+  const timeSlots = operatingHours?.timeSlots ?? [];
+
+  // Ưu tiên ảnh sân, sau đó ảnh cơ sở
+  const images = court.images?.length > 0
+
+    ? court.images
+
+    : facility?.images ?? [];
+
+  // Ảnh dự phòng khi chưa tải ảnh lên
+  const fallbackImage =
+    'https://images.unsplash.com/photo-1574629810360-7efbbe195018?auto=format&fit=crop&w=1200&q=80';
+
+  // Ghép địa chỉ đầy đủ
+  const address = [
+
+    facility?.address?.detail,
+
+    facility?.address?.ward,
+
+    facility?.address?.district,
+
+    facility?.address?.province
+
+  ].filter(Boolean).join(', ');
+
+  // Tên môn thể thao
+  const sportName = category?.name || 'Thể thao';
+
+  // Kiểm tra cấu hình giờ hoạt động có hiệu lực
+  const isOperatingDate = Boolean(
+
+    operatingHours &&
+
+    selectedDate &&
+
+    (
+      !operatingHours.effectiveFrom ||
+
+      selectedDate >= operatingHours.effectiveFrom
+    ) &&
+
+    (
+      !operatingHours.effectiveTo ||
+
+      selectedDate <= operatingHours.effectiveTo
+    )
+
+  );
+
+  // Tọa độ GeoJSON
+  const coordinates = facility?.location?.coordinates;
+
+  const hasCoordinates =
+
+    Array.isArray(coordinates) &&
+
+    coordinates.length === 2 &&
+
+    coordinates.every(
+      value => typeof value === 'number' &&
+      Number.isFinite(value)
+    );
+
   return (
+
     <div style={{ padding: '32px 0 64px' }}>
+
       <div className="container">
-        {/* Breadcrumb */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', color: 'var(--sb-text-muted)', marginBottom: '20px' }}>
-          <Link to="/" style={{ color: 'var(--sb-text-secondary)' }}>Trang chủ</Link>
+
+        {/* BREADCRUMB */}
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '8px',
+          fontSize: '0.85rem',
+          color: 'var(--sb-text-muted)',
+          marginBottom: '20px'
+        }}>
+
+          <Link to="/">
+            Trang chủ
+          </Link>
+
           <span>/</span>
-          <Link to="/facilities" style={{ color: 'var(--sb-text-secondary)' }}>{court.facility?.name}</Link>
+
+          <Link to="/courts">
+            Sân thể thao
+          </Link>
+
           <span>/</span>
-          <span style={{ color: 'var(--sb-text-primary)', fontWeight: 600 }}>{court.name}</span>
+
+          {category?.code && (
+
+            <>
+
+              <Link to={`/sports/${category.code.toLowerCase()}`}>
+
+                {sportName}
+
+              </Link>
+
+              <span>/</span>
+
+            </>
+
+          )}
+
+          <span style={{
+            color: 'var(--sb-text-primary)',
+            fontWeight: 600
+          }}>
+
+            {court.name}
+
+          </span>
+
         </div>
 
-        {/* Gallery */}
+        {/* HÌNH ẢNH SÂN */}
         <div style={{
-          height: '360px',
+          height: 'clamp(220px, 35vw, 360px)',
           borderRadius: 'var(--sb-radius-xl)',
           overflow: 'hidden',
           position: 'relative',
-          marginBottom: '32px'
+          marginBottom: '16px'
         }}>
+
           <img
-            src={resolveAssetUrl(court.images?.[0], 'https://images.unsplash.com/photo-1574629810360-7efbbe195018?auto=format&fit=crop&w=1200&q=80')}
+
+            src={resolveAssetUrl(
+              images[selectedImage],
+              fallbackImage
+            )}
+
             alt={court.name}
-            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover'
+            }}
+
           />
+
+          {/* Môn thể thao */}
           <div style={{
             position: 'absolute',
-            bottom: '20px',
+            top: '20px',
             left: '20px',
-            backgroundColor: 'rgba(23, 43, 37, 0.9)',
+            backgroundColor: 'rgba(23,43,37,0.9)',
             color: '#FFFFFF',
             padding: '8px 16px',
             borderRadius: 'var(--sb-radius-md)',
-            fontSize: '0.875rem',
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
-            backdropFilter: 'blur(4px)'
+            fontSize: '0.875rem'
           }}>
-            <Sun size={16} color="var(--sb-accent-400)" />
-            <span>{court.attributes?.indoor ? 'Trong nhà có điều hòa' : 'Ngoài trời thoáng đãng'}</span>
+
+            <Trophy size={16} />
+
+            {sportName}
+
           </div>
+
+          {/* Không gian sân */}
+          {typeof attributes.indoor === 'boolean' && (
+
+            <div style={{
+              position: 'absolute',
+              bottom: '20px',
+              left: '20px',
+              backgroundColor: 'rgba(23,43,37,0.9)',
+              color: '#FFFFFF',
+              padding: '8px 16px',
+              borderRadius: 'var(--sb-radius-md)',
+              fontSize: '0.875rem',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px'
+            }}>
+
+              <Sun size={16} />
+
+              {attributes.indoor
+                ? 'Trong nhà'
+                : 'Ngoài trời'
+              }
+
+            </div>
+
+          )}
+
         </div>
 
-        {/* Court Title & Main actions */}
+        {/* Thông báo ảnh minh họa */}
+        {images.length === 0 && (
+
+          <p style={{
+            fontSize: '0.75rem',
+            color: 'var(--sb-text-muted)',
+            marginBottom: '20px'
+          }}>
+
+            Hình ảnh minh họa. Sân chưa cập nhật hình ảnh.
+
+          </p>
+
+        )}
+
+        {/* Danh sách ảnh nhỏ */}
+        {images.length > 1 && (
+
+          <div style={{
+            display: 'flex',
+            gap: '12px',
+            overflowX: 'auto',
+            marginBottom: '28px'
+          }}>
+
+            {images.map((image, index) => (
+
+              <button
+
+                key={index}
+
+                type="button"
+
+                aria-label={`Xem ảnh ${index + 1}`}
+
+                onClick={() => setSelectedImage(index)}
+
+                style={{
+                  width: '110px',
+                  height: '75px',
+                  flexShrink: 0,
+                  padding: 0,
+                  overflow: 'hidden',
+                  borderRadius: '8px',
+                  border: selectedImage === index
+
+                    ? '2px solid var(--sb-primary-600)'
+
+                    : '2px solid transparent'
+                }}
+
+              >
+
+                <img
+
+                  src={resolveAssetUrl(image, fallbackImage)}
+
+                  alt={`${court.name} - ảnh ${index + 1}`}
+
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover'
+                  }}
+
+                />
+
+              </button>
+
+            ))}
+
+          </div>
+
+        )}
+
+        {/* TÊN SÂN VÀ THÔNG TIN CƠ BẢN */}
         <div style={{
           display: 'flex',
           flexWrap: 'wrap',
@@ -180,353 +770,1114 @@ export function CourtDetailPage() {
           paddingBottom: '24px',
           marginBottom: '32px'
         }}>
+
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-              <span className="badge badge-success">Sẵn sàng đặt sân</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.85rem', color: 'var(--sb-warning)' }}>
-                <Star size={16} fill="currentColor" />
-                <span style={{ fontWeight: 700, color: 'var(--sb-text-primary)' }}>{court.rating}</span>
-                <span style={{ color: 'var(--sb-text-muted)' }}>({court.reviewCount} đánh giá)</span>
-              </div>
-            </div>
 
-            <h1 style={{ fontSize: '2rem', marginBottom: '8px' }}>{court.name}</h1>
+            {/* Trạng thái và đánh giá */}
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '12px',
+              marginBottom: '12px'
+            }}>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--sb-text-secondary)', fontSize: '0.95rem' }}>
-              <Building2Icon size={16} color="var(--sb-primary-600)" />
-              <Link to={`/facilities/${court.facility?._id}`} style={{ fontWeight: 600, color: 'var(--sb-primary-700)' }}>
-                {court.facility?.name}
-              </Link>
-              <span>•</span>
-              <MapPin size={16} color="var(--sb-text-muted)" />
-              {court.facility?.address?.detail || court.facility?.address?.fullAddress}, {court.facility?.address?.district}
-            </div>
-          </div>
+              <span className="badge badge-success">
 
-          <div style={{ display: 'flex', gap: '12px' }}>
-            <button
-              onClick={handleToggleFavorite}
-              className={`btn ${isFav ? 'btn-danger' : 'btn-secondary'}`}
-              style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-            >
-              <Heart size={18} fill={isFav ? 'currentColor' : 'none'} />
-              {isFav ? 'Đã yêu thích' : 'Yêu thích'}
-            </button>
-          </div>
-        </div>
+                Đang hoạt động
 
-        {/* 2-Columns grid: Slot Picker and Sticky Booking Box */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: '2fr 1fr',
-          gap: '32px',
-          alignItems: 'start'
-        }} className="court-content-grid">
-          {/* CỘT TRÁI: CHỌN NGÀY VÀ KHUNG GIỜ */}
-          <div>
-            <div className="card" style={{ padding: '24px', marginBottom: '32px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                <h2 style={{ fontSize: '1.25rem', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Calendar size={20} color="var(--sb-primary-600)" /> Chọn ngày & khung giờ (Đặt nhiều khung giờ)
-                </h2>
-                <span className="badge badge-info" style={{ fontSize: '0.8rem' }}>
-                  Có thể chọn nhiều khung giờ
-                </span>
-              </div>
+              </span>
 
-              {/* Date Input */}
-              <div style={{ marginBottom: '24px', display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
-                <div>
-                  <label className="form-label">Chọn ngày thi đấu:</label>
-                  <input
-                    type="date"
-                    className="form-control"
-                    value={selectedDate}
-                    min="2026-11-03"
-                    max="2026-11-20"
-                    onChange={(e) => setSelectedDate(e.target.value)}
-                    style={{ width: '220px' }}
-                  />
-                </div>
-                <div style={{ alignSelf: 'flex-end', fontSize: '0.85rem', color: 'var(--sb-text-muted)', paddingBottom: '8px' }}>
-                  Ngày: {formatDate(selectedDate)} ({getDayName(selectedDate)})
-                </div>
-              </div>
-
-              {/* Status explanation legend */}
               <div style={{
                 display: 'flex',
-                flexWrap: 'wrap',
-                gap: '16px',
-                padding: '12px 16px',
-                backgroundColor: 'var(--sb-background)',
-                borderRadius: 'var(--sb-radius-md)',
-                fontSize: '0.8rem',
-                marginBottom: '24px'
+                alignItems: 'center',
+                gap: '6px',
+                fontSize: '0.85rem',
+                color: 'var(--sb-warning)'
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <div style={{ width: '14px', height: '14px', borderRadius: '4px', backgroundColor: '#FFFFFF', border: '2px solid var(--sb-primary-600)' }} />
-                  <span>Trống (Bấm chọn)</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <div style={{ width: '14px', height: '14px', borderRadius: '4px', backgroundColor: 'var(--sb-primary-600)' }} />
-                  <span>Đang chọn ({selectedSlots.length})</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <div style={{ width: '14px', height: '14px', borderRadius: '4px', backgroundColor: '#E5EBE7', border: '1px solid #CCC' }} />
-                  <span>Đã đặt</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <div style={{ width: '14px', height: '14px', borderRadius: '4px', backgroundColor: 'var(--sb-warning-bg)', border: '1px solid var(--sb-warning)' }} />
-                  <span>Đang giữ chỗ (1h)</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <div style={{ width: '14px', height: '14px', borderRadius: '4px', backgroundColor: 'var(--sb-danger-bg)', border: '1px solid var(--sb-danger)' }} />
-                  <span>Bảo trì</span>
-                </div>
-              </div>
 
-              {/* Slots Grid */}
-              {slotsLoading ? (
-                <div style={{ textAlign: 'center', padding: '40px' }}>Đang tra cứu lịch trống...</div>
-              ) : slots.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '40px', color: 'var(--sb-text-muted)' }}>
-                  Sân không mở cửa vào ngày này.
-                </div>
-              ) : (
-                <div style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))',
-                  gap: '12px'
+                <Star size={16} fill="currentColor" />
+
+                <span style={{
+                  fontWeight: 600,
+                  color: 'var(--sb-text-primary)'
                 }}>
-                  {slots.map((slot) => {
-                    const isSelected = selectedSlots.some((s) => s.id === slot.id);
-                    const isAvailable = slot.status === 'AVAILABLE';
 
-                    let btnStyle = {
-                      padding: '12px 8px',
-                      borderRadius: 'var(--sb-radius-md)',
-                      textAlign: 'center',
-                      border: '1px solid var(--sb-border)',
-                      backgroundColor: '#FFFFFF',
-                      cursor: 'pointer',
-                      transition: 'all var(--sb-transition)',
-                      position: 'relative'
-                    };
+                  {facility?.reviewCount > 0
 
-                    if (isSelected) {
-                      btnStyle.backgroundColor = 'var(--sb-primary-600)';
-                      btnStyle.borderColor = 'var(--sb-primary-600)';
-                      btnStyle.color = '#FFFFFF';
-                    } else if (slot.status === 'BOOKED') {
-                      btnStyle.backgroundColor = 'var(--sb-border-subtle)';
-                      btnStyle.color = 'var(--sb-text-muted)';
-                      btnStyle.cursor = 'not-allowed';
-                    } else if (slot.status === 'HOLD') {
-                      btnStyle.backgroundColor = 'var(--sb-warning-bg)';
-                      btnStyle.borderColor = 'var(--sb-warning)';
-                      btnStyle.color = 'var(--sb-warning)';
-                      btnStyle.cursor = 'not-allowed';
-                    } else if (slot.status === 'BLOCKED') {
-                      btnStyle.backgroundColor = 'var(--sb-danger-bg)';
-                      btnStyle.borderColor = 'var(--sb-danger)';
-                      btnStyle.color = 'var(--sb-danger)';
-                      btnStyle.cursor = 'not-allowed';
-                    } else {
-                      btnStyle[':hover'] = { borderColor: 'var(--sb-primary-600)' };
-                    }
+                    ? `Cơ sở: ${Number(
+                        facility.avgRating
+                      ).toFixed(1)}/5`
 
-                    return (
-                      <button
-                        key={slot.id}
-                        type="button"
-                        disabled={!isAvailable}
-                        onClick={() => handleSlotClick(slot)}
-                        style={btnStyle}
-                        title={slot.reason || ''}
-                      >
-                        <div style={{ fontSize: '0.9rem', fontWeight: 700 }}>
-                          {slot.start} - {slot.end}
-                        </div>
-                        <div style={{ fontSize: '0.75rem', marginTop: '2px', opacity: isSelected ? 0.9 : 0.8 }}>
-                          {isAvailable ? formatCurrency(slot.price) : slot.status === 'BOOKED' ? 'Đã đặt' : slot.status === 'HOLD' ? 'Giữ chỗ' : 'Bảo trì'}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                    : 'Cơ sở chưa có đánh giá'
 
-            {/* Thông tin mô tả & quy định */}
-            <div className="card" style={{ padding: '24px', marginBottom: '32px' }}>
-              <h3 style={{ marginBottom: '12px' }}>Đặc tính kỹ thuật sân</h3>
-              <p style={{ lineHeight: 1.6, marginBottom: '20px' }}>{court.description}</p>
+                  }
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <ShieldCheck size={20} color="var(--sb-primary-600)" />
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>Mặt sân</div>
-                    <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{court.attributes?.surfaceType || 'Tiêu chuẩn'}</div>
-                  </div>
-                </div>
+                </span>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <Users size={20} color="var(--sb-primary-600)" />
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>Sức chứa tối đa</div>
-                    <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{court.capacity} người thi đấu</div>
-                  </div>
-                </div>
+                {facility?.reviewCount > 0 && (
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <Zap size={20} color="var(--sb-primary-600)" />
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>Hệ thống chiếu sáng</div>
-                    <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>Đèn LED chuyên dụng</div>
-                  </div>
-                </div>
-              </div>
-            </div>
+                  <span style={{
+                    color: 'var(--sb-text-muted)'
+                  }}>
 
-            {/* Đánh giá */}
-            <div className="card" style={{ padding: '24px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-                <h3 style={{ margin: 0 }}>Đánh giá cho sân này ({court.reviews?.length || 0})</h3>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 700 }}>
-                  <Star size={16} fill="var(--sb-warning)" color="var(--sb-warning)" /> {court.rating} / 5.0
-                </div>
+                    ({facility.reviewCount} đánh giá)
+
+                  </span>
+
+                )}
+
               </div>
 
-              {court.reviews?.length === 0 ? (
-                <div style={{ color: 'var(--sb-text-muted)', fontSize: '0.875rem' }}>
-                  Chưa có đánh giá nào cho sân này.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                  {court.reviews?.map((r) => (
-                    <div key={r._id} style={{ borderBottom: '1px solid var(--sb-border-subtle)', paddingBottom: '12px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                        <span style={{ fontWeight: 600, fontSize: '0.875rem' }}>Khách hàng thể thao</span>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>{formatDate(r.createdAt)}</span>
-                      </div>
-                      <div style={{ display: 'flex', gap: '2px', color: 'var(--sb-warning)', marginBottom: '6px' }}>
-                        {[...Array(r.rating)].map((_, i) => (
-                          <Star key={i} size={13} fill="currentColor" />
-                        ))}
-                      </div>
-                      <p style={{ fontSize: '0.85rem', color: 'var(--sb-text-secondary)', margin: 0 }}>{r.content}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
+
+            <h1 style={{
+              fontSize: '2rem',
+              marginBottom: '12px'
+            }}>
+
+              {court.name}
+
+            </h1>
+
+            {/* Tên cơ sở */}
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              marginBottom: '8px'
+            }}>
+
+              <Building2
+                size={17}
+                color="var(--sb-primary-600)"
+              />
+
+              <Link
+
+                to={`/facilities/${court.facilityId}`}
+
+                style={{
+                  fontWeight: 600,
+                  color: 'var(--sb-primary-700)'
+                }}
+
+              >
+
+                {facility?.name || 'Cơ sở thể thao'}
+
+              </Link>
+
+            </div>
+
+            {/* Địa chỉ */}
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              color: 'var(--sb-text-secondary)',
+              fontSize: '0.9rem'
+            }}>
+
+              <MapPin size={16} />
+
+              {address || 'Chưa cập nhật địa chỉ'}
+
+            </div>
+
           </div>
 
-          {/* CỘT PHẢI: STICKY BOOKING SUMMARY PANEL */}
-          <aside>
-            <div className="card" style={{ padding: '24px', position: 'sticky', top: '96px', boxShadow: 'var(--sb-shadow-md)' }}>
-              <h3 style={{ fontSize: '1.15rem', marginBottom: '16px' }}>Tóm tắt đơn đặt sân</h3>
+          {/* YÊU THÍCH */}
+          <FavoriteCourtButton
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '20px', fontSize: '0.875rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--sb-text-muted)' }}>Sân thi đấu:</span>
-                  <span style={{ fontWeight: 600 }}>{court.name}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--sb-text-muted)' }}>Cơ sở:</span>
-                  <span style={{ fontWeight: 600 }}>{court.facility?.name}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--sb-text-muted)' }}>Ngày đặt:</span>
-                  <span style={{ fontWeight: 600 }}>{formatDate(selectedDate)}</span>
-                </div>
-                <div>
-                  <div style={{ color: 'var(--sb-text-muted)', marginBottom: '6px' }}>Khung giờ đã chọn ({selectedSlots.length}):</div>
-                  {selectedSlots.length === 0 ? (
-                    <span style={{ color: 'var(--sb-text-muted)', fontStyle: 'italic' }}>Chưa chọn khung giờ nào</span>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      {selectedSlots.map((s) => (
-                        <div key={s.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 8px', backgroundColor: 'var(--sb-primary-50)', borderRadius: '4px', fontSize: '0.8rem' }}>
-                          <span style={{ fontWeight: 600, color: 'var(--sb-primary-700)' }}>{s.start} - {s.end}</span>
-                          <span style={{ fontWeight: 600 }}>{formatCurrency(s.price)}</span>
-                        </div>
-                      ))}
+            key={`${id}-${user?.id || 'guest'}`}
+
+            courtId={id}
+
+          />
+
+        </div>
+
+        {/* BỐ CỤC HAI CỘT */}
+        <div
+
+          className="court-content-grid"
+
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr)',
+            gap: '32px',
+            alignItems: 'start'
+          }}
+
+        >
+
+          {/* CỘT TRÁI */}
+          <div>
+
+            {/* THÔNG TIN CHI TIẾT SÂN */}
+            <div
+              className="card"
+              style={{
+                padding: '24px',
+                marginBottom: '24px'
+              }}
+            >
+
+              <h3 style={{ marginBottom: '16px' }}>
+
+                Thông tin sân thể thao
+
+              </h3>
+
+              <p style={{
+                lineHeight: 1.6,
+                marginBottom: '24px'
+              }}>
+
+                {court.description || 'Chưa cập nhật mô tả sân.'}
+
+              </p>
+
+              <div style={{
+                display: 'grid',
+                gridTemplateColumns:
+                  'repeat(auto-fit, minmax(min(100%, 180px), 1fr))',
+                gap: '20px'
+              }}>
+
+                {/* Môn thể thao */}
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '12px'
+                }}>
+
+                  <Trophy
+                    size={20}
+                    color="var(--sb-primary-600)"
+                  />
+
+                  <div>
+
+                    <div style={{
+                      fontSize: '0.8rem',
+                      color: 'var(--sb-text-muted)'
+                    }}>
+
+                      Môn thể thao
+
                     </div>
-                  )}
+
+                    <strong>{sportName}</strong>
+
+                  </div>
+
                 </div>
+
+                {/* Sức chứa */}
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '12px'
+                }}>
+
+                  <Users
+                    size={20}
+                    color="var(--sb-primary-600)"
+                  />
+
+                  <div>
+
+                    <div style={{
+                      fontSize: '0.8rem',
+                      color: 'var(--sb-text-muted)'
+                    }}>
+
+                      Sức chứa tối đa
+
+                    </div>
+
+                    <strong>
+
+                      {court.capacity != null
+
+                        ? `${court.capacity} người`
+
+                        : 'Chưa cập nhật'
+
+                      }
+
+                    </strong>
+
+                  </div>
+
+                </div>
+
+                {/* Thuộc tính thực tế trong MongoDB */}
+                {Object.entries(attributes).map(([key, value]) => (
+
+                  <div
+
+                    key={key}
+
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '12px'
+                    }}
+
+                  >
+
+                    <ShieldCheck
+                      size={20}
+                      color="var(--sb-primary-600)"
+                    />
+
+                    <div>
+
+                      <div style={{
+                        fontSize: '0.8rem',
+                        color: 'var(--sb-text-muted)'
+                      }}>
+
+                        {attributeLabels[key] || key}
+
+                      </div>
+
+                      <strong>
+
+                        {formatAttribute(key, value)}
+
+                      </strong>
+
+                    </div>
+
+                  </div>
+
+                ))}
+
               </div>
+
+            </div>
+
+            {/* GIỜ HOẠT ĐỘNG */}
+            <div
+
+              className="card"
+
+              style={{
+                padding: '24px',
+                marginBottom: '24px'
+              }}
+
+            >
+
+              <h3 style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                marginBottom: '16px'
+              }}>
+
+                <Clock
+                  size={20}
+                  color="var(--sb-primary-600)"
+                />
+
+                Giờ hoạt động
+
+              </h3>
+
+              {!operatingHours || timeSlots.length === 0 ? (
+
+                <p>Chưa cập nhật giờ hoạt động.</p>
+
+              ) : (
+
+                <>
+
+                  <p style={{
+                    color: 'var(--sb-text-secondary)',
+                    fontSize: '0.875rem'
+                  }}>
+
+                    Lịch hoạt động: {
+
+                      operatingHours.repeatMode === 'DAILY'
+
+                        ? 'Hằng ngày'
+
+                        : operatingHours.repeatMode || 'Chưa xác định'
+
+                    }
+
+                  </p>
+
+                  {operatingHours.effectiveFrom && (
+
+                    <p style={{ fontSize: '0.85rem' }}>
+
+                      Hiệu lực từ:{' '}
+
+                      {formatDate(operatingHours.effectiveFrom)}
+
+                      {operatingHours.effectiveTo
+
+                        ? ` đến ${formatDate(
+                            operatingHours.effectiveTo
+                          )}`
+
+                        : ''
+
+                      }
+
+                    </p>
+
+                  )}
+
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns:
+                      'repeat(auto-fit, minmax(140px, 1fr))',
+                    gap: '12px',
+                    marginTop: '16px'
+                  }}>
+
+                    {timeSlots.map((slot, index) => (
+
+                      <div
+
+                        key={index}
+
+                        style={{
+                          padding: '14px',
+                          border: '1px solid var(--sb-border)',
+                          borderRadius: 'var(--sb-radius-md)',
+                          textAlign: 'center'
+                        }}
+
+                      >
+
+                        <Clock
+                          size={18}
+                          color="var(--sb-primary-600)"
+                        />
+
+                        <div style={{
+                          fontWeight: 700,
+                          marginTop: '6px'
+                        }}>
+
+                          {slot.startTime} - {slot.endTime}
+
+                        </div>
+
+                      </div>
+
+                    ))}
+
+                  </div>
+
+                  <p style={{
+                    fontSize: '0.8rem',
+                    color: 'var(--sb-text-muted)',
+                    marginTop: '16px',
+                    marginBottom: 0
+                  }}>
+
+                    Đây là cấu hình giờ mở cửa,
+                    không phải danh sách giờ còn trống.
+
+                  </p>
+
+                </>
+
+              )}
+
+            </div>
+
+            {/* BẢNG GIÁ THUÊ SÂN */}
+            <div
+
+              className="card"
+
+              style={{
+                padding: '24px',
+                marginBottom: '24px'
+              }}
+
+            >
+
+              <h3 style={{ marginBottom: '16px' }}>
+
+                Bảng giá thuê sân
+
+              </h3>
+
+              {priceRules.length === 0 ? (
+
+                <p>Chưa có bảng giá thuê sân.</p>
+
+              ) : (
+
+                <div style={{ overflowX: 'auto' }}>
+
+                  <table style={{
+                    width: '100%',
+                    borderCollapse: 'collapse',
+                    fontSize: '0.85rem',
+                    textAlign: 'left',
+                    minWidth: '500px'
+                  }}>
+
+                    <thead>
+
+                      <tr style={{
+                        backgroundColor: 'var(--sb-background)'
+                      }}>
+
+                        {[
+                          'Quy tắc giá',
+                          'Ngày áp dụng',
+                          'Khung giờ',
+                          'Giá/slot'
+                        ].map(label => (
+
+                          <th
+
+                            key={label}
+
+                            style={{ padding: '12px' }}
+
+                          >
+
+                            {label}
+
+                          </th>
+
+                        ))}
+
+                      </tr>
+
+                    </thead>
+
+                    <tbody>
+
+                      {priceRules.map((rule, index) => (
+
+                        <tr
+
+                          key={rule.id || index}
+
+                          style={{
+                            borderBottom:
+                              '1px solid var(--sb-border)'
+                          }}
+
+                        >
+
+                          {/* Tên và hiệu lực bảng giá */}
+                          <td style={{ padding: '12px' }}>
+
+                            <strong>
+
+                              {rule.name || 'Giá thuê sân'}
+
+                            </strong>
+
+                            {rule.validFrom && (
+
+                              <div style={{
+                                fontSize: '0.75rem',
+                                color: 'var(--sb-text-muted)',
+                                marginTop: '4px'
+                              }}>
+
+                                Từ {formatDate(rule.validFrom)}
+
+                                {rule.validTo
+
+                                  ? ` đến ${formatDate(
+                                      rule.validTo
+                                    )}`
+
+                                  : ''
+
+                                }
+
+                              </div>
+
+                            )}
+
+                          </td>
+
+                          {/* Ngày áp dụng */}
+                          <td style={{ padding: '12px' }}>
+
+                            {rule.specificDates?.length > 0
+
+                              ? rule.specificDates
+                                  .map(date => formatDate(date))
+                                  .join(', ')
+
+                              : rule.daysOfWeek?.length > 0
+
+                                ? rule.daysOfWeek
+                                    .map(day => getDayName(day))
+                                    .join(', ')
+
+                                : 'Không giới hạn thứ'
+
+                            }
+
+                          </td>
+
+                          {/* Khung giờ áp dụng */}
+                          <td style={{ padding: '12px' }}>
+
+                            {rule.startTime && rule.endTime
+
+                              ? `${rule.startTime} - ${rule.endTime}`
+
+                              : 'Chưa xác định'
+
+                            }
+
+                          </td>
+
+                          {/* Giá thuê */}
+                          <td style={{
+                            padding: '12px',
+                            fontWeight: 700,
+                            color: 'var(--sb-primary-700)',
+                            whiteSpace: 'nowrap'
+                          }}>
+
+                            {rule.pricePerSlot != null
+
+                              ? formatCurrency(rule.pricePerSlot)
+
+                              : 'Chưa cập nhật'
+
+                            }
+
+                          </td>
+
+                        </tr>
+
+                      ))}
+
+                    </tbody>
+
+                  </table>
+
+                </div>
+
+              )}
+
+              <p style={{
+                fontSize: '0.8rem',
+                color: 'var(--sb-text-muted)',
+                marginTop: '16px',
+                marginBottom: 0
+              }}>
+
+                Giá thực tế phụ thuộc vào ngày, giờ và
+                quy tắc giá được áp dụng khi đặt sân.
+
+              </p>
+
+            </div>
+
+            {/* CHỌN NGÀY VÀ KIỂM TRA LỊCH */}
+            <div
+
+              className="card"
+
+              style={{
+                padding: '24px',
+                marginBottom: '24px'
+              }}
+
+            >
+
+              <h3 style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                marginBottom: '16px'
+              }}>
+
+                <Calendar
+                  size={20}
+                  color="var(--sb-primary-600)"
+                />
+
+                Chọn ngày và khung giờ
+
+              </h3>
+
+              <label className="form-label">
+
+                Ngày muốn đặt sân
+
+              </label>
+
+              <input
+
+                type="date"
+
+                className="form-control"
+
+                min={getToday()}
+
+                value={selectedDate}
+
+                onChange={(e) => setSelectedDate(e.target.value)}
+
+                style={{
+                  maxWidth: '240px',
+                  marginBottom: '20px'
+                }}
+
+              />
+
+              {selectedDate && (
+
+                <p style={{
+                  fontSize: '0.9rem',
+                  marginBottom: '12px'
+                }}>
+
+                  Ngày đã chọn: {formatDate(selectedDate)}
+
+                </p>
+
+              )}
+
+              {isOperatingDate && timeSlots.length > 0 && (
+
+                <div style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  marginBottom: '16px'
+                }}>
+
+                  {timeSlots.map((slot, index) => (
+
+                    <div
+
+                      key={index}
+
+                      style={{
+                        border: '1px solid var(--sb-border)',
+                        padding: '10px 14px',
+                        borderRadius: '8px',
+                        fontSize: '0.85rem'
+                      }}
+
+                    >
+
+                      {slot.startTime} - {slot.endTime}
+
+                    </div>
+
+                  ))}
+
+                </div>
+
+              )}
+
+              <div style={{
+                backgroundColor: 'var(--sb-background)',
+                padding: '16px',
+                borderRadius: '8px',
+                display: 'flex',
+                alignItems: 'start',
+                gap: '10px',
+                fontSize: '0.85rem'
+              }}>
+
+                <Info
+                  size={20}
+                  color="var(--sb-primary-600)"
+                  style={{ flexShrink: 0 }}
+                />
+
+                <div>
+
+                  <strong>
+                    Chưa thể kiểm tra lịch sân trống
+                  </strong>
+
+                  <p style={{
+                    marginTop: '6px',
+                    marginBottom: 0,
+                    lineHeight: 1.6
+                  }}>
+
+                    Các khung giờ trên chỉ là giờ hoạt động
+                    theo cấu hình. Chức năng kiểm tra sân trống
+                    và đặt sân sẽ được cập nhật sau.
+
+                  </p>
+
+                </div>
+
+              </div>
+
+            </div>
+
+            {/* ĐÁNH GIÁ */}
+            <div
+              className="card"
+              style={{ padding: '24px' }}
+            >
+
+              <h3 style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                marginBottom: '12px'
+              }}>
+
+                <MessageSquare size={20} />
+
+                Đánh giá
+
+              </h3>
+
+              <p style={{
+                fontSize: '0.875rem',
+                color: 'var(--sb-text-secondary)'
+              }}>
+
+                Danh sách đánh giá thực tế
+                sẽ được cập nhật sau.
+
+              </p>
+
+            </div>
+
+          </div>
+
+          {/* CỘT PHẢI */}
+          <aside>
+
+            {/* THÔNG TIN ĐẶT SÂN */}
+            <div
+
+              className="card court-booking-summary"
+
+              style={{
+                padding: '24px',
+                marginBottom: '24px'
+              }}
+
+            >
+
+              <h3 style={{ marginBottom: '16px' }}>
+
+                Thông tin đặt sân
+
+              </h3>
+
+              <div style={{
+                backgroundColor: 'var(--sb-background)',
+                padding: '16px',
+                borderRadius: '8px',
+                marginBottom: '20px'
+              }}>
+
+                <span style={{
+                  fontSize: '0.8rem',
+                  color: 'var(--sb-text-muted)'
+                }}>
+
+                  Giá thuê tham khảo
+
+                </span>
+
+                <div style={{
+                  color: 'var(--sb-primary-700)',
+                  fontSize: '1.5rem',
+                  fontWeight: 800,
+                  marginTop: '6px'
+                }}>
+
+                  {court.priceMin != null
+
+                    ? formatCurrency(court.priceMin)
+
+                    : 'Chưa cập nhật giá'
+
+                  }
+
+                  {court.priceMin != null && (
+
+                    <span style={{
+                      fontSize: '0.8rem',
+                      fontWeight: 400
+                    }}>
+
+                      /slot
+
+                    </span>
+
+                  )}
+
+                </div>
+
+              </div>
+
+              {/* Thông tin đã chọn */}
+              {[
+                ['Sân', court.name],
+                ['Cơ sở', facility?.name],
+                ['Môn thể thao', sportName],
+                ['Ngày muốn đặt', formatDate(selectedDate)],
+                ['Khung giờ', 'Chưa chọn'],
+                ['Tổng tiền', 'Chưa xác định']
+              ].map(([label, value]) => (
+
+                <div
+
+                  key={label}
+
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    marginBottom: '14px',
+                    fontSize: '0.85rem'
+                  }}
+
+                >
+
+                  <span style={{
+                    color: 'var(--sb-text-muted)'
+                  }}>
+
+                    {label}
+
+                  </span>
+
+                  <strong style={{ textAlign: 'right' }}>
+
+                    {value || 'Chưa cập nhật'}
+
+                  </strong>
+
+                </div>
+
+              ))}
 
               <div style={{
                 borderTop: '1px solid var(--sb-border)',
                 paddingTop: '16px',
-                marginBottom: '16px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px'
+                marginTop: '16px'
               }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                  <span style={{ fontWeight: 600, color: 'var(--sb-text-primary)' }}>Tổng tiền booking:</span>
-                  <span style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--sb-primary-700)' }}>
-                    {formatCurrency(totalAmount)}
-                  </span>
-                </div>
-                {selectedSlots.length > 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: 'var(--sb-text-secondary)' }}>
-                    <span>Số tiền cọc tối thiểu (20%):</span>
-                    <span style={{ fontWeight: 700, color: 'var(--sb-accent-600)' }}>{formatCurrency(depositAmount)}</span>
-                  </div>
-                )}
+
+                <button
+
+                  type="button"
+
+                  className="btn btn-primary btn-lg"
+
+                  disabled
+
+                  style={{ width: '100%' }}
+
+                >
+
+                  Tiến hành đặt sân
+
+                  <ArrowRight size={18} />
+
+                </button>
+
+                <p style={{
+                  fontSize: '0.75rem',
+                  color: 'var(--sb-text-muted)',
+                  marginTop: '10px',
+                  textAlign: 'center'
+                }}>
+
+                  Chức năng đặt sân đang được hoàn thiện.
+
+                </p>
+
               </div>
 
-              <button
-                type="button"
-                className="btn btn-primary btn-lg"
-                style={{ width: '100%', marginBottom: '16px' }}
-                disabled={selectedSlots.length === 0}
-                onClick={handleProceedCheckout}
-              >
-                Tiến hành đặt sân ({selectedSlots.length} slot) <ArrowRight size={18} />
-              </button>
-
-              <div style={{ backgroundColor: 'var(--sb-background)', padding: '12px', borderRadius: '8px', fontSize: '0.75rem', color: 'var(--sb-text-secondary)', lineHeight: 1.5 }}>
-                <div style={{ fontWeight: 700, marginBottom: '4px', color: 'var(--sb-primary-700)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <Info size={14} /> Chính sách theo quy định:
-                </div>
-                <div>• Được chọn thanh toán 100% hoặc <strong>đặt cọc 20%</strong>.</div>
-                <div>• Hạn thanh toán: <strong>1 giờ</strong> sau khi đặt.</div>
-                <div>• Hủy & hoàn tiền: trong <strong>24 giờ</strong> từ lúc tạo đơn. Sau 24h không hoàn tiền.</div>
-              </div>
             </div>
+
+            {/* THÔNG TIN CƠ SỞ */}
+            <div
+
+              className="card"
+
+              style={{
+                padding: '24px',
+                marginBottom: '24px'
+              }}
+
+            >
+
+              <h3 style={{ marginBottom: '16px' }}>
+
+                Thông tin cơ sở
+
+              </h3>
+
+              <strong>
+
+                {facility?.name}
+
+              </strong>
+
+              <p style={{
+                fontSize: '0.85rem',
+                lineHeight: 1.6,
+                marginTop: '10px'
+              }}>
+
+                {address || 'Chưa cập nhật địa chỉ'}
+
+              </p>
+
+              <Link
+
+                to={`/facilities/${court.facilityId}`}
+
+                className="btn btn-secondary"
+
+                style={{
+                  width: '100%',
+                  marginBottom: '12px'
+                }}
+
+              >
+
+                Xem chi tiết cơ sở
+
+              </Link>
+
+              {hasCoordinates && (
+
+                <a
+
+                  href={`https://maps.google.com/?q=${coordinates[1]},${coordinates[0]}`}
+
+                  target="_blank"
+
+                  rel="noopener noreferrer"
+
+                  className="btn btn-secondary"
+
+                  style={{ width: '100%' }}
+
+                >
+
+                  <MapPin size={16} />
+
+                  Xem vị trí trên bản đồ
+
+                </a>
+
+              )}
+
+            </div>
+
+            {/* TIỆN ÍCH CƠ SỞ */}
+            <div
+
+              className="card"
+
+              style={{ padding: '24px' }}
+
+            >
+
+              <h3 style={{ marginBottom: '16px' }}>
+
+                Tiện ích cơ sở
+
+              </h3>
+
+              {facility?.amenities?.length > 0 ? (
+
+                <div style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px'
+                }}>
+
+                  {facility.amenities.map((amenity) => (
+
+                    <div
+
+                      key={amenity}
+
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        fontSize: '0.875rem'
+                      }}
+
+                    >
+
+                      <CheckCircle
+                        size={16}
+                        color="var(--sb-primary-600)"
+                      />
+
+                      {amenityLabels[amenity] || amenity}
+
+                    </div>
+
+                  ))}
+
+                </div>
+
+              ) : (
+
+                <p style={{ fontSize: '0.875rem' }}>
+
+                  Chưa cập nhật tiện ích.
+
+                </p>
+
+              )}
+
+            </div>
+
           </aside>
+
         </div>
+
       </div>
 
+      {/* RESPONSIVE */}
       <style>{`
-        @media (max-width: 860px) {
-          .court-content-grid {
-            grid-template-columns: 1fr !important;
-          }
-        }
-      `}</style>
-    </div>
-  );
-}
 
-function Building2Icon({ size = 16, color = 'currentColor' }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/>
-      <path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/>
-      <path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/>
-      <path d="M10 6h4"/>
-      <path d="M10 10h4"/>
-      <path d="M10 14h4"/>
-      <path d="M10 18h4"/>
-    </svg>
+        @media (max-width: 860px) {
+
+          .court-content-grid {
+
+            grid-template-columns: 1fr !important;
+
+          }
+
+        }
+
+      `}</style>
+
+    </div>
+
   );
+
 }
 
 export default CourtDetailPage;
