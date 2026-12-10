@@ -594,12 +594,12 @@ export function HomePage() {
             </div>
 
             <Link
-              to={ROUTES.SEARCH}
-              className="btn btn-outline-primary btn-sm"
-            >
-              Xem tất cả sân
-              <ArrowRight size={16} />
-            </Link>
+                to={ROUTES.COURTS}
+                className="btn btn-outline-primary btn-sm"
+              >
+                Xem tất cả sân
+                <ArrowRight size={16} />
+          </Link>
           </div>
 
           {courtError && (
@@ -717,42 +717,46 @@ export function HomePage() {
                     </p>
 
                     <div style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '12px',
-                      borderTop: '1px solid var(--sb-border)',
-                      paddingTop: '14px',
-                      marginTop: '12px'
-                    }}>
+                        display: 'grid',
+                        gridTemplateColumns: 'minmax(0, 1fr) auto',
+                        alignItems: 'center',
+                        columnGap: '8px',
+                        rowGap: '4px',
+                        borderTop: '1px solid var(--sb-border)',
+                        paddingTop: '14px',
+                        marginTop: '12px'
+                      }}>
 
-                      <div>
-                        <div style={{
+                        <span style={{
+                          gridColumn: '1 / -1',
                           fontSize: '0.725rem',
                           color: 'var(--sb-text-muted)'
                         }}>
                           Giá tham khảo
-                        </div>
+                        </span>
 
                         <div style={{
-                          fontSize: '1rem',
+                          fontSize: '0.95rem',
                           fontWeight: 700,
                           color: 'var(--sb-primary-700)'
                         }}>
                           {court.priceMin != null
-                            ? `${formatCurrency(court.priceMin)} / slot`
+                            ? `${formatCurrency(court.priceMin)}/slot`
                             : 'Chưa cập nhật giá'}
                         </div>
+
+                        <Link
+                          to={`/courts/${court._id}`}
+                          className="btn btn-primary btn-sm"
+                          style={{
+                            whiteSpace: 'nowrap',
+                            justifySelf: 'end'
+                          }}
+                        >
+                          Xem chi tiết
+                        </Link>
+
                       </div>
-
-                      <Link
-                        to={`/courts/${court._id}`}
-                        className="btn btn-primary btn-sm"
-                      >
-                        Đặt sân
-                      </Link>
-
-                    </div>
                   </div>
                 </div>
 
