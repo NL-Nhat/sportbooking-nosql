@@ -1,21 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { facilityMockService } from '../../../mock/services/facilityMockService.js';
-import { courtMockService } from '../../../mock/services/courtMockService.js';
+import { publicFacilityService } from '../../services/publicFacilityService.js';
 import { favoriteService } from '../../services/favoriteService.js';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { formatCurrency, formatDate } from '../../utils/formatters.js';
 import { resolveAssetUrl } from '../../utils/fileUploadHelper.js';
-import { 
-  MapPin, 
-  Clock, 
-  Star, 
-  Heart, 
-  CheckCircle, 
-  Share2, 
-  Trophy, 
-  ArrowLeft,
+import {
+  MapPin,
+  Clock,
+  Star,
+  Heart,
+  CheckCircle,
   MessageSquare
 } from 'lucide-react';
 
@@ -28,23 +24,63 @@ export function FacilityDetailPage() {
   const [courts, setCourts] = useState([]);
   const [isFav, setIsFav] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
+  // Lấy thông tin cơ sở và danh sách sân từ Backend
   useEffect(() => {
+    let active = true;
+
     setLoading(true);
-    facilityMockService.getById(id).then((fac) => {
-      setFacility(fac);
-      if (fac) {
-        courtMockService.getAll({ facilityId: fac._id }).then(setCourts);
-      }
-      setLoading(false);
-    });
+    setError('');
+    setFacility(null);
+    setCourts([]);
+
+    publicFacilityService.getById(id)
+      .then((fac) => {
+        if (active) {
+          setFacility(fac);
+          setCourts(fac.courts ?? []);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err.message || 'Không thể tải thông tin cơ sở.');
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [id]);
+
+  // Kiểm tra trạng thái yêu thích của người dùng
+  useEffect(() => {
+    let active = true;
+    setIsFav(false);
 
     if (user) {
       favoriteService
         .checkFavorite('FACILITY', id)
-        .then((res) => setIsFav(Boolean(res?.favorited)))
-        .catch(() => setIsFav(false));
+        .then((res) => {
+          if (active) {
+            setIsFav(Boolean(res?.favorited));
+          }
+        })
+        .catch(() => {
+          if (active) {
+            setIsFav(false);
+          }
+        });
     }
+
+    return () => {
+      active = false;
+    };
   }, [id, user]);
 
   const handleToggleFavorite = async () => {
@@ -69,6 +105,17 @@ export function FacilityDetailPage() {
 
   if (loading) {
     return <div style={{ textAlign: 'center', padding: '80px' }}>Đang tải thông tin cơ sở...</div>;
+  }
+
+  if (error) {
+    return (
+      <div className="container" style={{ padding: '60px 0', textAlign: 'center' }}>
+        <h2>{error}</h2>
+        <Link to="/facilities" className="btn btn-primary" style={{ marginTop: '16px' }}>
+          Quay lại danh sách
+        </Link>
+      </div>
+    );
   }
 
   if (!facility) {
@@ -139,7 +186,9 @@ export function FacilityDetailPage() {
               <span className="badge badge-success">Đã kiểm duyệt & Đạt chuẩn</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.85rem', color: 'var(--sb-warning)' }}>
                 <Star size={16} fill="currentColor" />
-                <span style={{ fontWeight: 700, color: 'var(--sb-text-primary)' }}>{facility.rating}</span>
+                <span style={{ fontWeight: 700, color: 'var(--sb-text-primary)' }}>{facility.reviewCount > 0
+                  ? Number(facility.rating).toFixed(1)
+                  : 'Chưa cập nhật điểm đánh giá'}</span>
                 <span style={{ color: 'var(--sb-text-muted)' }}>({facility.reviewCount} đánh giá)</span>
               </div>
             </div>
@@ -183,7 +232,11 @@ export function FacilityDetailPage() {
                 {facility.amenities?.map((amenity, i) => (
                   <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.875rem', color: 'var(--sb-text-primary)' }}>
                     <CheckCircle size={16} color="var(--sb-success)" />
-                    {amenity}
+                    {amenity === 'PARKING'
+                      ? 'Bãi đỗ xe'
+                      : amenity === 'CHANGING_ROOM'
+                          ? 'Phòng thay đồ'
+                          : amenity}
                   </div>
                 ))}
               </div>
@@ -196,6 +249,11 @@ export function FacilityDetailPage() {
               </h2>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {courts.length === 0 && (
+                  <p style={{ padding: '20px', textAlign: 'center', color: 'var(--sb-text-muted)' }}>
+                    Cơ sở chưa có sân đang hoạt động.
+                  </p>
+                )}
                 {courts.map((court) => (
                   <div key={court._id} className="card card-hover" style={{
                     padding: '16px',
@@ -216,14 +274,25 @@ export function FacilityDetailPage() {
                       </div>
                       <h3 style={{ fontSize: '1.05rem', margin: '0 0 6px' }}>{court.name}</h3>
                       <div style={{ fontSize: '0.8rem', color: 'var(--sb-text-muted)' }}>
-                        Mặt sân: {court.attributes?.surfaceType || 'Tiêu chuẩn'} • Sức chứa: {court.capacity} người
+                        Mặt sân: {
+                          (court.attributes?.surfaceType || court.attributes?.surface) === 'ARTIFICIAL_GRASS'
+                            ? 'Cỏ nhân tạo'
+                            : court.attributes?.surfaceType || court.attributes?.surface || 'Chưa cập nhật'
+                        } • Sức chứa: {court.capacity != null ? `${court.capacity} người` : 'Chưa cập nhật'}
                       </div>
                     </div>
 
                     <div style={{ textAlign: 'right' }}>
                       <div style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>Giá tham khảo</div>
                       <div style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--sb-primary-700)', marginBottom: '8px' }}>
-                        {formatCurrency(court.priceMin)} <span style={{ fontSize: '0.75rem', fontWeight: 400 }}>/ slot</span>
+                        {court.priceMin != null ? (
+                          <>
+                            {formatCurrency(court.priceMin)}{' '}
+                            <span style={{ fontSize: '0.75rem', fontWeight: 400 }}>/ slot</span>
+                          </>
+                        ) : (
+                          'Chưa cập nhật giá'
+                        )}
                       </div>
                       <Link to={`/courts/${court._id}`} className="btn btn-primary btn-sm">
                         Xem lịch & Đặt sân
@@ -238,14 +307,20 @@ export function FacilityDetailPage() {
             <div className="card" style={{ padding: '24px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
                 <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <MessageSquare size={20} color="var(--sb-primary-600)" /> Đánh giá thực tế ({facility.reviews?.length || 0})
+                  <MessageSquare size={20} color="var(--sb-primary-600)" /> Đánh giá từ khách hàng
                 </h3>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, fontSize: '1.1rem' }}>
-                  <Star size={18} fill="var(--sb-warning)" color="var(--sb-warning)" /> {facility.rating} / 5.0
+                  <Star size={18} fill="var(--sb-warning)" color="var(--sb-warning)" /> {facility.reviewCount > 0
+                    ? `${Number(facility.rating).toFixed(1)} / 5.0`
+                    : 'Chưa cập nhật'}
                 </div>
               </div>
 
-              {facility.reviews?.length === 0 ? (
+              {!Array.isArray(facility.reviews) ? (
+                <div style={{ color: 'var(--sb-text-muted)', fontSize: '0.9rem', textAlign: 'center', padding: '20px' }}>
+                  Danh sách đánh giá chưa được tích hợp.
+                </div>
+              ) : facility.reviews.length === 0 ? (
                 <div style={{ color: 'var(--sb-text-muted)', fontSize: '0.9rem', textAlign: 'center', padding: '20px' }}>
                   Chưa có đánh giá nào cho cơ sở này.
                 </div>
@@ -295,12 +370,17 @@ export function FacilityDetailPage() {
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
                 <Clock size={20} color="var(--sb-primary-600)" />
                 <div>
-                  <div style={{ fontSize: '0.8rem', color: 'var(--sb-text-muted)' }}>Khung giờ cho thuê (theo lịch các sân)</div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--sb-text-muted)' }}>Khung giờ hoạt động tổng quát</div>
                   <div style={{ fontWeight: 600, fontSize: '0.95rem' }}>
                     {facility.hoursSummary
-                      ? `${facility.hoursSummary.startTime} - ${facility.hoursSummary.endTime} hằng ngày`
+                      ? `${facility.hoursSummary.startTime} - ${facility.hoursSummary.endTime}`
                       : 'Chưa cấu hình lịch hoạt động'}
                   </div>
+                  {facility.hoursSummary && (
+                    <div style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>
+                      Có thể có giờ nghỉ; xem lịch từng sân để biết giờ trống.
+                    </div>
+                  )}
                 </div>
               </div>
 
