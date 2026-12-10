@@ -2,8 +2,12 @@
 package com.example.backend.controllers;
 
 import com.example.backend.dtos.response.ApiSuccessResponse;
+
 import com.example.backend.services.PublicCourtService;
 import com.example.backend.services.PublicCourtService.CourtView;
+
+import com.example.backend.services.PublicCourtDetailService;
+import com.example.backend.services.PublicCourtDetailService.CourtDetailView;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -27,7 +31,9 @@ public class PublicCourtController {
 
     private final PublicCourtService courtService;
 
-    // Tìm kiếm và lọc sân thể thao
+    private final PublicCourtDetailService courtDetailService;
+
+    // API tìm kiếm và lọc danh sách sân thể thao
     @GetMapping
     @Operation(
             summary = "Tìm kiếm và lọc danh sách sân thể thao"
@@ -114,6 +120,26 @@ public class PublicCourtController {
                         sort,
                         page,
                         size
+                )
+        );
+    }
+
+    // API lấy thông tin chi tiết sân thể thao
+    @GetMapping("/{id}")
+    @Operation(
+            summary = "Lấy thông tin chi tiết sân thể thao"
+    )
+    public ResponseEntity<ApiSuccessResponse<CourtDetailView>> getCourtDetail(
+            @PathVariable("id") String id
+    ) {
+
+        CourtDetailView court =
+                courtDetailService.getCourtDetail(id);
+
+        return ResponseEntity.ok(
+                ApiSuccessResponse.success(
+                        "Lấy chi tiết sân thành công",
+                        court
                 )
         );
     }
