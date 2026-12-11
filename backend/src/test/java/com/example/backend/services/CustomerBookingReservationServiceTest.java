@@ -450,5 +450,129 @@ class CustomerBookingReservationServiceTest {
                 mongoDatabaseFactory
         );
     }
+
+// UT01: Khach hang xem booking cua chinh minh
+@Test
+void testGetMyBookingSuccess() throws Exception {
+
+    Booking booking = existingBooking();
+
+    when(mongoTemplate.findById(
+            booking.getId(),
+            Booking.class
+    )).thenReturn(booking);
+
+    var result = service.getMyBooking(
+            TOKEN,
+            booking.getId()
+    );
+
+    assertEquals(
+            booking.getId(),
+            result.bookingId()
+    );
+
+    assertEquals(
+            booking.getBookingCode(),
+            result.bookingCode()
+    );
+
+    assertEquals(
+            BigDecimal.valueOf(150000),
+            result.priceDetails().totalAmount()
+    );
+
+    assertEquals(
+            "PENDING_PAYMENT",
+            result.status()
+    );
+}
+
+// UT02: Khong cho xem booking cua nguoi khac
+@Test
+void testGetOtherCustomerBooking() throws Exception {
+
+    Booking booking = existingBooking();
+
+    booking.setCustomerId(
+            "690100000000000000000099"
+    );
+
+    when(mongoTemplate.findById(
+            booking.getId(),
+            Booking.class
+    )).thenReturn(booking);
+
+    AppException ex = assertThrows(
+            AppException.class,
+            () -> service.getMyBooking(
+                    TOKEN,
+                    booking.getId()
+            )
+    );
+
+    assertEquals(
+            HttpStatus.NOT_FOUND,
+            ex.getStatus()
+    );
+
+    assertEquals(
+            "BOOKING_NOT_FOUND",
+            ex.getErrorCode()
+    );
+}
+
+// UT03: ID booking khong hop le
+@Test
+void testGetBookingInvalidId() {
+
+    AppException ex = assertThrows(
+            AppException.class,
+            () -> service.getMyBooking(TOKEN, "123")
+    );
+
+    assertEquals(
+            HttpStatus.BAD_REQUEST,
+            ex.getStatus()
+    );
+
+    assertEquals(
+            "VALIDATION_ERROR",
+            ex.getErrorCode()
+    );
+
+    verifyNoInteractions(mongoTemplate);
+}
+
+// UT04: Booking khong ton tai
+@Test
+void testGetBookingNotFound() {
+
+    String bookingId = "000000000000000000000000";
+
+    when(mongoTemplate.findById(
+            bookingId,
+            Booking.class
+    )).thenReturn(null);
+
+    AppException ex = assertThrows(
+            AppException.class,
+            () -> service.getMyBooking(
+                    TOKEN,
+                    bookingId
+            )
+    );
+
+    assertEquals(
+            HttpStatus.NOT_FOUND,
+            ex.getStatus()
+    );
+
+    assertEquals(
+            "BOOKING_NOT_FOUND",
+            ex.getErrorCode()
+    );
+}
+
 }
 
