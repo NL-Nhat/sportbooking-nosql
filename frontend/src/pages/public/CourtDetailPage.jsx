@@ -84,7 +84,55 @@ function getPreferredDate(value) {
   // Không sử dụng ngày trong quá khứ
   return value >= today ? value : today;
 }
+// Cấu hình hiển thị trạng thái khung giờ
+const slotStatusConfig = {
 
+  AVAILABLE: {
+    label: 'Còn trống',
+    background: '#FFFFFF',
+    border: '#27836E',
+    color: '#27836E'
+  },
+
+  SELECTED: {
+    label: 'Đang chọn',
+    background: '#27836E',
+    border: '#27836E',
+    color: '#FFFFFF'
+  },
+
+  BOOKED: {
+    label: 'Đã đặt',
+    background: '#E5E7EB',
+    border: '#9CA3AF',
+    color: '#6B7280'
+  },
+
+  HOLD: {
+    label: 'Đang giữ chỗ',
+    background: '#FEF3C7',
+    border: '#D97706',
+    color: '#92400E'
+  },
+
+  BLOCKED: {
+    label: 'Không thể đặt',
+    background: '#FEE2E2',
+    border: '#DC2626',
+    color: '#B91C1C'
+  }
+};
+
+// Kiểm tra khung giờ có được phép chọn không
+function canSelectSlot(slot) {
+
+  return (
+    slot.status === 'AVAILABLE' &&
+    typeof slot.price === 'number' &&
+    Number.isFinite(slot.price) &&
+    slot.price > 0
+  );
+}
 // Chuyển tên thuộc tính sân sang tiếng Việt
 const attributeLabels = {
 
@@ -366,6 +414,18 @@ const preferredDate = getPreferredDate(requestedDate);
 
   // Hình ảnh đang hiển thị
   const [selectedImage, setSelectedImage] = useState(0);
+
+  // Dữ liệu lịch sân theo ngày
+const [availabilityResult, setAvailabilityResult] =
+  useState(null);
+
+// Danh sách ID khung giờ đã chọn
+const [selectedSlotIds, setSelectedSlotIds] =
+  useState([]);
+
+// Làm mới lịch sân
+const [availabilityRetry, setAvailabilityRetry] =
+  useState(0);
   // Cập nhật ngày khi thay đổi sân hoặc URL
 useEffect(() => {
 
@@ -433,6 +493,164 @@ const preferredTime =
 
   }, [id, retry]);
 
+  // Xác định dữ liệu lịch thuộc đúng sân và ngày đang chọn
+const availabilityKey = JSON.stringify([
+  id,
+  selectedDate,
+  availabilityRetry,
+  retry
+]);
+
+const loadedCourtId = court?._id;
+
+// Lấy lịch sân thật từ Backend
+useEffect(() => {
+
+  let active = true;
+
+  // Xóa dữ liệu và lựa chọn của lần tải trước
+  setAvailabilityResult(null);
+
+  setSelectedSlotIds([]);
+
+  // Chỉ tải lịch khi thông tin sân đã được tải
+  if (
+    loading ||
+    loadedCourtId !== id ||
+    !selectedDate
+  ) {
+
+    return () => {
+      active = false;
+    };
+  }
+
+  publicCourtService
+    .getAvailability(id, selectedDate)
+
+    .then((data) => {
+
+      if (active) {
+
+        setAvailabilityResult({
+          key: availabilityKey,
+          slots: data.slots,
+          error: ''
+        });
+
+      }
+
+    })
+
+    .catch((err) => {
+
+      if (active) {
+
+        setAvailabilityResult({
+          key: availabilityKey,
+          slots: [],
+          error:
+            err.message ||
+            'Không thể tải lịch sân.'
+        });
+
+      }
+
+    });
+
+  // Không sử dụng kết quả cũ nếu đã đổi ngày hoặc đổi sân
+  return () => {
+    active = false;
+  };
+
+}, [
+  id,
+  loadedCourtId,
+  selectedDate,
+  loading,
+  availabilityKey
+]);
+
+// Chỉ sử dụng kết quả thuộc đúng lần truy vấn hiện tại
+const currentAvailability =
+  !loading &&
+  loadedCourtId === id &&
+  availabilityResult?.key === availabilityKey
+    ? availabilityResult
+    : null;
+
+const slots = currentAvailability?.slots ?? [];
+
+const slotsError = currentAvailability?.error || '';
+
+const slotsLoading =
+  Boolean(selectedDate) && !currentAvailability;
+
+// Lấy danh sách khung giờ hợp lệ đang được chọn
+const selectedSlots = slots.filter((slot) =>
+
+  selectedSlotIds.includes(slot.id) &&
+  canSelectSlot(slot)
+
+);
+
+// Tính tổng số tiền dự kiến
+const totalAmount = selectedSlots.reduce(
+  (sum, slot) => sum + slot.price,
+  0
+);
+
+// Đếm số khung giờ còn trống
+const availableCount =
+  slots.filter(canSelectSlot).length;
+
+// Xử lý chọn và bỏ chọn khung giờ
+const handleSlotClick = (slot) => {
+
+  if (
+    slotsLoading ||
+    slotsError ||
+    !canSelectSlot(slot)
+  ) {
+    return;
+  }
+
+  setSelectedSlotIds((previous) => {
+
+    if (previous.includes(slot.id)) {
+
+      return previous.filter(
+        (slotId) => slotId !== slot.id
+      );
+
+    }
+
+    return [...previous, slot.id];
+
+  });
+};
+
+// Xử lý khi người dùng thay đổi ngày
+const handleDateChange = (e) => {
+
+  const value = e.target.value;
+
+  setSelectedSlotIds([]);
+
+  setSelectedDate(
+    value ? getPreferredDate(value) : ''
+  );
+};
+
+// Làm mới lịch sân
+const handleRefreshAvailability = () => {
+
+  setSelectedSlotIds([]);
+
+  setAvailabilityRetry(
+    (previous) => previous + 1
+  );
+};
   // Đang tải dữ liệu
   if (loading) {
 
@@ -561,27 +779,6 @@ const preferredTime =
 
   // Tên môn thể thao
   const sportName = category?.name || 'Thể thao';
-
-  // Kiểm tra cấu hình giờ hoạt động có hiệu lực
-  const isOperatingDate = Boolean(
-
-    operatingHours &&
-
-    selectedDate &&
-
-    (
-      !operatingHours.effectiveFrom ||
-
-      selectedDate >= operatingHours.effectiveFrom
-    ) &&
-
-    (
-      !operatingHours.effectiveTo ||
-
-      selectedDate <= operatingHours.effectiveTo
-    )
-
-  );
 
   // Tọa độ GeoJSON
   const coordinates = facility?.location?.coordinates;
@@ -1435,64 +1632,119 @@ const preferredTime =
               </p>
 
             </div>
-
+            
             {/* CHỌN NGÀY VÀ KIỂM TRA LỊCH */}
             <div
-
               className="card"
-
               style={{
                 padding: '24px',
                 marginBottom: '24px'
               }}
-
             >
 
-              <h3 style={{
+              {/* Tiêu đề */}
+              <div style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '8px',
-                marginBottom: '16px'
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '12px',
+                marginBottom: '20px'
               }}>
 
-                <Calendar
-                  size={20}
-                  color="var(--sb-primary-600)"
-                />
+                <h3 style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  margin: 0
+                }}>
 
-                Chọn ngày và khung giờ
+                  <Calendar
+                    size={20}
+                    color="var(--sb-primary-600)"
+                  />
 
-              </h3>
+                  Chọn ngày và khung giờ
 
-              <label className="form-label">
+                </h3>
 
-                Ngày muốn đặt sân
+                <span className="badge badge-info">
 
-              </label>
+                  Có thể chọn nhiều khung giờ
 
-              <input
+                </span>
 
-                type="date"
+              </div>
 
-                className="form-control"
+              {/* Chọn ngày */}
+              <div style={{
+                display: 'flex',
+                alignItems: 'flex-end',
+                flexWrap: 'wrap',
+                gap: '12px',
+                marginBottom: '20px'
+              }}>
 
-                min={getToday()}
+                <div>
 
-                value={selectedDate}
+                  <label
+                    htmlFor="court-booking-date"
+                    className="form-label"
+                  >
 
-                onChange={(e) => setSelectedDate(e.target.value)}
+                    Ngày muốn đặt sân
 
-                style={{
-                  maxWidth: '240px',
-                  marginBottom: '20px'
-                }}
+                  </label>
 
-              />
+                  <input
 
+                    id="court-booking-date"
+
+                    type="date"
+
+                    className="form-control"
+
+                    min={getToday()}
+
+                    value={selectedDate}
+
+                    onChange={handleDateChange}
+
+                    style={{
+                      width: '220px',
+                      maxWidth: '100%'
+                    }}
+
+                  />
+
+                </div>
+
+                <button
+
+                  type="button"
+
+                  className="btn btn-secondary btn-sm"
+
+                  disabled={!selectedDate || slotsLoading}
+
+                  onClick={handleRefreshAvailability}
+
+                >
+
+                  {slotsLoading
+                    ? 'Đang tải...'
+                    : 'Làm mới lịch'}
+
+                </button>
+
+              </div>
+
+              {/* Ngày đã chọn */}
               {selectedDate && (
 
                 <p style={{
-                  fontSize: '0.9rem',
+                  fontSize: '0.875rem',
+                  color: 'var(--sb-text-secondary)',
                   marginBottom: '12px'
                 }}>
 
@@ -1501,87 +1753,362 @@ const preferredTime =
                 </p>
 
               )}
+
+              {/* Giữ giờ mong muốn từ trang tìm kiếm */}
               {preferredTime && (
 
-                      <p style={{
-                        fontSize: '0.85rem',
-                        color: 'var(--sb-text-secondary)'
-                      }}>
-
-                        Giờ mong muốn: {preferredTime}
-                        {' '}(chưa xác nhận sân trống)
-
-                      </p>
-
-                    )}
-              {isOperatingDate && timeSlots.length > 0 && (
-                
-
-                <div style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: '10px',
-                  marginBottom: '16px'
+                <p style={{
+                  fontSize: '0.85rem',
+                  color: 'var(--sb-text-secondary)'
                 }}>
 
-                  {timeSlots.map((slot, index) => (
+                  Giờ mong muốn: {preferredTime}.
+                  Vui lòng chọn khung giờ phù hợp bên dưới.
+
+                </p>
+
+              )}
+
+              {/* Chú thích trạng thái */}
+              <div style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '14px',
+                padding: '14px',
+                borderRadius: '8px',
+                backgroundColor: 'var(--sb-background)',
+                marginBottom: '20px'
+              }}>
+
+                {Object.entries(slotStatusConfig)
+                  .map(([status, config]) => (
 
                     <div
 
-                      key={index}
+                      key={status}
 
                       style={{
-                        border: '1px solid var(--sb-border)',
-                        padding: '10px 14px',
-                        borderRadius: '8px',
-                        fontSize: '0.85rem'
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontSize: '0.75rem'
                       }}
 
                     >
 
-                      {slot.startTime} - {slot.endTime}
+                      <span style={{
+                        width: '14px',
+                        height: '14px',
+                        borderRadius: '4px',
+                        backgroundColor: config.background,
+                        border: `1px solid ${config.border}`
+                      }}/>
+
+                      {config.label}
 
                     </div>
 
                   ))}
 
+              </div>
+
+              {/* Kết quả kiểm tra lịch sân */}
+              {!selectedDate ? (
+
+                <div style={{
+                  padding: '32px',
+                  textAlign: 'center',
+                  color: 'var(--sb-text-muted)'
+                }}>
+
+                  Vui lòng chọn ngày muốn đặt sân.
+
                 </div>
+
+              ) : slotsLoading ? (
+
+                <div style={{
+                  padding: '32px',
+                  textAlign: 'center'
+                }}>
+
+                  Đang kiểm tra lịch sân trống...
+
+                </div>
+
+              ) : slotsError ? (
+
+                <div style={{
+                  padding: '24px',
+                  textAlign: 'center',
+                  borderRadius: '8px',
+                  backgroundColor: 'var(--sb-danger-bg)'
+                }}>
+
+                  <strong style={{
+                    color: '#B91C1C'
+                  }}>
+
+                    Không thể tải lịch sân
+
+                  </strong>
+
+                  <p style={{
+                    fontSize: '0.875rem',
+                    marginTop: '8px'
+                  }}>
+
+                    {slotsError}
+
+                  </p>
+
+                  <button
+
+                    type="button"
+
+                    className="btn btn-secondary btn-sm"
+
+                    onClick={handleRefreshAvailability}
+
+                  >
+
+                    Thử lại
+
+                  </button>
+
+                </div>
+
+              ) : slots.length === 0 ? (
+
+                <div style={{
+                  padding: '32px',
+                  textAlign: 'center',
+                  color: 'var(--sb-text-muted)'
+                }}>
+
+                  Sân chưa có khung giờ hoạt động
+                  vào ngày đã chọn.
+
+                </div>
+
+              ) : (
+
+                <>
+
+                  {/* Tổng số khung giờ */}
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    fontSize: '0.85rem',
+                    marginBottom: '16px'
+                  }}>
+
+                    <span style={{
+                      color: 'var(--sb-primary-700)',
+                      fontWeight: 600
+                    }}>
+
+                      {availableCount}/{slots.length}
+                      {' '}khung giờ còn trống
+
+                    </span>
+
+                    <span>
+
+                      Đã chọn: {selectedSlots.length}
+
+                    </span>
+
+                  </div>
+
+                  {/* Danh sách khung giờ */}
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns:
+                      'repeat(auto-fill, minmax(min(100%, 150px), 1fr))',
+                    gap: '12px'
+                  }}>
+
+                    {slots.map((slot) => {
+
+                      const selectable = canSelectSlot(slot);
+
+                      const isSelected =
+                        selectedSlots.some(
+                          (item) => item.id === slot.id
+                        );
+
+                      const displayStatus = isSelected
+
+                        ? 'SELECTED'
+
+                        : selectable
+
+                          ? 'AVAILABLE'
+
+                          : slot.status === 'AVAILABLE'
+
+                            ? 'BLOCKED'
+
+                            : slot.status;
+
+                      const config =
+                        slotStatusConfig[displayStatus] ||
+                        slotStatusConfig.BLOCKED;
+
+                      return (
+
+                        <button
+
+                          key={slot.id}
+
+                          type="button"
+
+                          disabled={!selectable}
+
+                          aria-pressed={isSelected}
+
+                          onClick={() => handleSlotClick(slot)}
+
+                          title={slot.reason || config.label}
+
+                          style={{
+                            padding: '16px 10px',
+                            borderRadius: '8px',
+                            border: `1.5px solid ${config.border}`,
+                            backgroundColor: config.background,
+                            color: config.color,
+                            textAlign: 'center',
+                            cursor: selectable
+                              ? 'pointer'
+                              : 'not-allowed',
+                            opacity: 1,
+                            transition: 'all 0.2s ease',
+                            overflowWrap: 'anywhere'
+                          }}
+
+                        >
+
+                          {/* Khung giờ */}
+                          <div style={{
+                            fontSize: '0.95rem',
+                            fontWeight: 700,
+                            marginBottom: '6px'
+                          }}>
+
+                            {slot.start} - {slot.end}
+
+                          </div>
+
+                          {/* Giá thuê */}
+                          <div style={{
+                            fontSize: '0.8rem',
+                            fontWeight: 600,
+                            marginBottom: '6px'
+                          }}>
+
+                            {slot.price != null
+
+                              ? formatCurrency(slot.price)
+
+                              : 'Chưa có giá'
+
+                            }
+
+                          </div>
+
+                          {/* Trạng thái */}
+                          <div style={{
+                            fontSize: '0.75rem',
+                            fontWeight: 500
+                          }}>
+
+                            {isSelected && (
+                              <CheckCircle
+                                size={13}
+                                style={{
+                                  verticalAlign: 'middle',
+                                  marginRight: '4px'
+                                }}
+                              />
+                            )}
+
+                            {config.label}
+
+                          </div>
+
+                          {/* Lý do không thể đặt */}
+                          {!selectable && slot.reason && (
+
+                            <div style={{
+                              fontSize: '0.7rem',
+                              marginTop: '8px',
+                              lineHeight: 1.4
+                            }}>
+
+                              {slot.reason}
+
+                            </div>
+
+                          )}
+
+                        </button>
+
+                      );
+
+                    })}
+
+                  </div>
+
+                  {availableCount === 0 && (
+
+                    <p style={{
+                      marginTop: '16px',
+                      color: 'var(--sb-text-secondary)',
+                      fontSize: '0.85rem'
+                    }}>
+
+                      Không có khung giờ có thể đặt
+                      trong ngày này. Vui lòng chọn ngày khác.
+
+                    </p>
+
+                  )}
+
+                </>
 
               )}
 
+              {/* Ghi chú */}
               <div style={{
-                backgroundColor: 'var(--sb-background)',
-                padding: '16px',
-                borderRadius: '8px',
                 display: 'flex',
-                alignItems: 'start',
+                alignItems: 'flex-start',
                 gap: '10px',
-                fontSize: '0.85rem'
+                padding: '14px',
+                marginTop: '20px',
+                borderRadius: '8px',
+                backgroundColor: 'var(--sb-background)',
+                fontSize: '0.8rem',
+                lineHeight: 1.6
               }}>
 
                 <Info
-                  size={20}
+                  size={18}
                   color="var(--sb-primary-600)"
                   style={{ flexShrink: 0 }}
                 />
 
                 <div>
 
-                  <strong>
-                    Chưa thể kiểm tra lịch sân trống
-                  </strong>
+                  Bạn có thể chọn nhiều khung giờ còn trống.
+                  Nhấn lại vào khung giờ đang chọn để bỏ chọn.
 
-                  <p style={{
-                    marginTop: '6px',
-                    marginBottom: 0,
-                    lineHeight: 1.6
-                  }}>
+                  <br />
 
-                    Các khung giờ trên chỉ là giờ hoạt động
-                    theo cấu hình. Chức năng kiểm tra sân trống
-                    và đặt sân sẽ được cập nhật sau.
-
-                  </p>
+                  Lịch sân và giá thuê được lấy từ hệ thống.
+                  Việc lựa chọn chưa tạo đơn hoặc giữ chỗ.
 
                 </div>
 
@@ -1702,8 +2229,10 @@ const preferredTime =
                   ? [['Giờ mong muốn', preferredTime]]
                   : []),
 
-                ['Khung giờ', 'Chưa chọn'],
-                ['Tổng tiền', 'Chưa xác định']
+                [
+                  'Số khung giờ đã chọn',
+                  selectedSlots.length
+                ],
               ].map(([label, value]) => (
 
                 <div
@@ -1738,6 +2267,151 @@ const preferredTime =
 
               ))}
 
+                {/* Danh sách khung giờ đã chọn */}
+                <div style={{
+                  marginTop: '16px',
+                  marginBottom: '16px'
+                }}>
+
+                  <div style={{
+                    fontSize: '0.85rem',
+                    color: 'var(--sb-text-muted)',
+                    marginBottom: '10px'
+                  }}>
+
+                    Khung giờ đã chọn:
+
+                  </div>
+
+                  {selectedSlots.length === 0 ? (
+
+                    <div style={{
+                      padding: '12px',
+                      fontSize: '0.85rem',
+                      color: 'var(--sb-text-muted)',
+                      backgroundColor: 'var(--sb-background)',
+                      borderRadius: '8px'
+                    }}>
+
+                      Chưa chọn khung giờ nào
+
+                    </div>
+
+                  ) : (
+
+                    <div style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px'
+                    }}>
+
+                      {selectedSlots.map((slot) => (
+
+                        <div
+
+                          key={slot.id}
+
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            flexWrap: 'wrap',
+                            gap: '8px',
+                            padding: '10px',
+                            borderRadius: '8px',
+                            backgroundColor: 'var(--sb-primary-50)'
+                          }}
+
+                        >
+
+                          <div>
+
+                            <div style={{
+                              fontSize: '0.85rem',
+                              fontWeight: 700,
+                              color: 'var(--sb-primary-700)'
+                            }}>
+
+                              {slot.start} - {slot.end}
+
+                            </div>
+
+                            <div style={{
+                              fontSize: '0.8rem',
+                              marginTop: '4px'
+                            }}>
+
+                              {formatCurrency(slot.price)}
+
+                            </div>
+
+                          </div>
+
+                          <button
+
+                            type="button"
+
+                            aria-label={`Bỏ chọn ${slot.start} - ${slot.end}`}
+
+                            onClick={() => handleSlotClick(slot)}
+
+                            style={{
+                              border: 'none',
+                              background: 'transparent',
+                              color: '#DC2626',
+                              cursor: 'pointer',
+                              fontSize: '0.75rem',
+                              fontWeight: 600
+                            }}
+
+                          >
+
+                            Bỏ chọn
+
+                          </button>
+
+                        </div>
+
+                      ))}
+
+                    </div>
+
+                  )}
+
+                </div>
+
+                {/* Tổng tiền dự kiến */}
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '12px',
+                  borderTop: '1px solid var(--sb-border)',
+                  paddingTop: '16px',
+                  marginBottom: '16px'
+                }}>
+
+                  <strong style={{
+                    fontSize: '0.95rem'
+                  }}>
+
+                    Tổng tiền dự kiến:
+
+                  </strong>
+
+                  <span style={{
+                    fontSize: '1.4rem',
+                    fontWeight: 800,
+                    color: 'var(--sb-primary-700)'
+                  }}>
+
+                    {formatCurrency(totalAmount)}
+
+                  </span>
+
+                </div>
+
               <div style={{
                 borderTop: '1px solid var(--sb-border)',
                 paddingTop: '16px',
@@ -1756,7 +2430,7 @@ const preferredTime =
 
                 >
 
-                  Tiến hành đặt sân
+                  Tiến hành đặt sân ({selectedSlots.length} slot)
 
                   <ArrowRight size={18} />
 
@@ -1769,7 +2443,8 @@ const preferredTime =
                   textAlign: 'center'
                 }}>
 
-                  Chức năng đặt sân đang được hoàn thiện.
+                  Bạn có thể chọn khung giờ và xem tổng tiền.
+                  Chức năng tạo đơn đặt sân sẽ được hoàn thiện ở bước tiếp theo.
 
                 </p>
 
