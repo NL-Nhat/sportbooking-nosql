@@ -9,7 +9,7 @@ import com.example.backend.models.User;
 import com.example.backend.models.embedded.BookingItem;
 import com.example.backend.models.embedded.PriceDetails;
 import com.example.backend.security.AuthHelper;
-
+import org.bson.types.ObjectId;
 import com.mongodb.MongoException;
 import lombok.RequiredArgsConstructor;
 
@@ -81,7 +81,51 @@ public class CustomerBookingReservationService {
             BookingView booking,
             boolean replayed
     ) {}
+    // Lay chi tiet booking cua khach hang dang dang nhap
+    public BookingView getMyBooking(
+            String authorizationHeader,
+            String bookingId
+    ) {
+        User customer =
+                authHelper.authenticateCustomer(authorizationHeader);
 
+        if (customer.getRoles() == null
+                || !customer.getRoles().contains("CUSTOMER")) {
+            throw new AppException(
+                    HttpStatus.FORBIDDEN,
+                    "FORBIDDEN_CUSTOMER_ONLY",
+                    "Tài khoản không có quyền xem đơn đặt sân"
+            );
+        }
+
+        if (bookingId == null || !ObjectId.isValid(bookingId)) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "ID đơn đặt sân không hợp lệ"
+            );
+        }
+
+        Booking booking = mongoTemplate.findById(
+                bookingId,
+                Booking.class
+        );
+
+        // Chi cho phep xem booking cua chinh minh
+        if (booking == null
+                || !Objects.equals(
+                        booking.getCustomerId(),
+                        customer.getId()
+                )) {
+            throw new AppException(
+                    HttpStatus.NOT_FOUND,
+                    "BOOKING_NOT_FOUND",
+                    "Không tìm thấy đơn đặt sân"
+            );
+        }
+
+        return toView(booking);
+    }
     // Tao booking va giu cho
     public CreationResult createBooking(
             String authorizationHeader,

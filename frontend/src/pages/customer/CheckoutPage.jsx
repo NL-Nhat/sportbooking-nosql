@@ -1,11 +1,21 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 import {
   useParams,
   useSearchParams,
+  useNavigate,
   Link
 } from 'react-router-dom';
+
+import {
+  customerBookingService,
+  readBookingAttempt,
+  saveBookingAttempt,
+  clearBookingAttempt
+} from '../../services/customerBookingService.js';
+
+import { useToast } from '../../contexts/ToastContext.jsx';
 
 import { publicCourtService } from '../../services/publicCourtService.js';
 
@@ -100,6 +110,27 @@ export function CheckoutPage() {
   const [result, setResult] = useState(null);
 
   const [retry, setRetry] = useState(0);
+  const navigate = useNavigate();
+
+const { showToast } = useToast();
+
+const [submitting, setSubmitting] = useState(false);
+
+const [submitError, setSubmitError] = useState('');
+
+const submittingRef = useRef(false);
+
+// Phân biệt yêu cầu theo tài khoản, sân, ngày và slot
+const attemptScope = JSON.stringify([
+  user?.id,
+  courtId,
+  dateParam,
+  searchParams.getAll('slot').sort()
+]);
+
+const pendingAttempt = user?.id
+  ? readBookingAttempt(attemptScope)
+  : null;
 
 // Thông tin mặc định từ tài khoản
 const defaultContact = {
@@ -345,6 +376,170 @@ const handleCheckContact = () => {
   const depositRequired =
     Math.round(totalAmount * 0.20);
 
+// Kiểm tra thông tin liên hệ có khớp hồ sơ không
+const contactMatchesAccount =
+  normalizedContact.fullName === defaultContact.fullName.trim() &&
+  normalizedContact.phone === defaultContact.phone.replace(/[\s-]/g, '') &&
+  normalizedContact.email.toLowerCase() ===
+    defaultContact.email.trim().toLowerCase();
+
+// Gửi yêu cầu tạo booking
+const sendBookingAttempt = async (attempt) => {
+  if (
+    submittingRef.current ||
+    authLoading ||
+    !isAuthenticated ||
+    !isCustomer
+  ) {
+    return;
+  }
+
+  submittingRef.current = true;
+  setSubmitting(true);
+  setSubmitError('');
+
+  try {
+    const booking = await customerBookingService.createBooking(
+      attempt.request,
+      attempt.idempotencyKey
+    );
+
+    // Chỉ xóa yêu cầu đã lưu khi xác nhận được kết quả
+    clearBookingAttempt(attemptScope);
+
+    showToast(
+      'Đã nhận được thông tin đơn đặt sân.',
+      'success'
+    );
+
+    navigate(
+      `/payment/${encodeURIComponent(booking.bookingId)}`,
+      { replace: true }
+    );
+
+  } catch (err) {
+    const code = err.errorCode;
+
+    // Các lỗi nghiệp vụ xác định rõ yêu cầu không thành công
+    const rejected = [
+      'VALIDATION_ERROR',
+      'COURT_NOT_FOUND',
+      'SLOT_UNAVAILABLE',
+      'PRICE_NOT_AVAILABLE'
+    ].includes(code);
+
+    if (rejected) {
+      clearBookingAttempt(attemptScope);
+    }
+
+    // Nếu mất kết nối hoặc lỗi transaction chưa xác định,
+    // giữ nguyên request và key để gửi lại an toàn
+    const message =
+      err.message || 'Không thể xác nhận kết quả đặt sân.';
+
+    setSubmitError(message);
+
+    showToast(message, 'error');
+
+    if (
+      code === 'SLOT_UNAVAILABLE' ||
+      code === 'PRICE_NOT_AVAILABLE'
+    ) {
+      setRetry(previous => previous + 1);
+    }
+
+  } finally {
+    submittingRef.current = false;
+    setSubmitting(false);
+  }
+};
+
+// Xử lý khi người dùng nhấn Đến thanh toán
+const handleProceedToPayment = async () => {
+  if (submittingRef.current) return;
+
+  if (!isAuthenticated || !isCustomer) {
+    showToast(
+      'Vui lòng đăng nhập bằng tài khoản khách hàng.',
+      'warning'
+    );
+
+    return;
+  }
+
+  // Nếu có yêu cầu chưa xác nhận, sử dụng lại key cũ
+  const savedAttempt = readBookingAttempt(attemptScope);
+
+  if (savedAttempt) {
+    await sendBookingAttempt(savedAttempt);
+    return;
+  }
+
+  handleCheckContact();
+
+  if (!isContactValid) {
+    showToast(
+      'Vui lòng kiểm tra thông tin người đặt sân.',
+      'warning'
+    );
+
+    return;
+  }
+
+  if (!contactMatchesAccount) {
+    showToast(
+      'Vui lòng sử dụng thông tin liên hệ trong hồ sơ tài khoản.',
+      'warning'
+    );
+
+    return;
+  }
+
+  if (
+    !currentResult ||
+    error ||
+    !court ||
+    slots.length === 0
+  ) {
+    showToast(
+      'Vui lòng kiểm tra lại lịch sân.',
+      'warning'
+    );
+
+    return;
+  }
+
+  // Không gửi giá hoặc customerId từ Frontend
+  const request = {
+    courtId,
+    items: slots.map(slot => ({
+      bookingDate: dateParam,
+      startAt: slot.startIso,
+      endAt: slot.endIso
+    })),
+    note: normalizedContact.note
+  };
+
+  const attempt = {
+    idempotencyKey: crypto.randomUUID(),
+    request
+  };
+
+  try {
+    // Phải lưu key trước khi gửi request
+    saveBookingAttempt(attemptScope, attempt);
+  } catch {
+    showToast(
+      'Không thể lưu thông tin yêu cầu đặt sân trong trình duyệt.',
+      'error'
+    );
+
+    return;
+  }
+
+  await sendBookingAttempt(attempt);
+};
+
   // Chờ kiểm tra đăng nhập
   if (authLoading) {
 
@@ -403,7 +598,47 @@ const handleCheckContact = () => {
       </div>
     );
   }
+  // Xử lý yêu cầu tạo booking chưa xác nhận được kết quả
+if (pendingAttempt) {
+  return (
+    <div
+      className="container"
+      style={{
+        textAlign: 'center',
+        padding: '80px 20px'
+      }}
+    >
+      <h3>
+        {submitting
+          ? 'Đang xử lý yêu cầu đặt sân...'
+          : 'Yêu cầu đặt sân đang chờ xác nhận'}
+      </h3>
 
+      <p style={{ margin: '16px 0' }}>
+        {submitError ||
+          'Hệ thống đang xác nhận kết quả tạo đơn.'}
+      </p>
+
+      <p style={{
+        color: 'var(--sb-text-secondary)',
+        marginBottom: '20px'
+      }}>
+        Hãy sử dụng lại yêu cầu cũ để tránh tạo đơn trùng.
+      </p>
+
+      <button
+        type="button"
+        className="btn btn-primary"
+        disabled={submitting}
+        onClick={() => sendBookingAttempt(pendingAttempt)}
+      >
+        {submitting
+          ? 'Đang xử lý...'
+          : 'Kiểm tra lại yêu cầu đặt sân'}
+      </button>
+    </div>
+  );
+}
   // Đang tải thông tin
   if (!currentResult) {
 
@@ -724,10 +959,32 @@ const handleCheckContact = () => {
                 marginTop: '12px',
                 marginBottom: 0
               }}>
-                Thay đổi tại đây không cập nhật hồ sơ tài khoản.
-                Thông tin liên hệ hiện chỉ được lưu tạm trên trang.
+                Đơn đặt sân sử dụng thông tin liên hệ từ hồ sơ tài khoản.
+                Nếu cần thay đổi, vui lòng cập nhật hồ sơ trước khi đặt sân.
               </p>
+              {!contactMatchesAccount && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setContactDraft({
+                    userId: user?.id,
+                    values: {
+                      ...defaultContact,
+                      note: contact.note
+                    },
+                    checked: true
+                  })}
+                  style={{ marginTop: '12px' }}
+                >
+                  Dùng thông tin tài khoản
+                </button>
+              )}
 
+              <div style={{ marginTop: '10px' }}>
+                <Link to="/account/profile">
+                  Cập nhật hồ sơ tài khoản
+                </Link>
+              </div>
 
             </div>
 
@@ -763,9 +1020,9 @@ const handleCheckContact = () => {
                 </p>
 
                 <p>
-                  Sau khi chức năng tạo đơn
-                  được tích hợp, thời gian giữ
-                  chỗ sẽ là 1 giờ.
+                  Khi tạo đơn thành công, hệ thống sẽ giữ
+                  các khung giờ đã chọn trong vòng 1 giờ
+                  để bạn thực hiện thanh toán.
                 </p>
 
               </div>
@@ -960,58 +1217,48 @@ const handleCheckContact = () => {
 
             </div>
 
-            {/* Làm mới lịch trước khi tạo đơn */}
-            <button
+            
+{/* Làm mới lịch trước khi tạo đơn */}
+<button
+  type="button"
+  className="btn btn-secondary"
+  disabled={submitting}
+  onClick={() => setRetry(
+    previous => previous + 1
+  )}
+  style={{
+    width: '100%',
+    marginBottom: '12px'
+  }}
+>
+  Kiểm tra lại lịch sân
+</button>
 
-              type="button"
+{/* Tạo booking và giữ chỗ */}
+<button
+  type="button"
+  className="btn btn-primary btn-lg"
+  disabled={submitting || slots.length === 0}
+  onClick={handleProceedToPayment}
+  style={{ width: '100%' }}
+>
+  {submitting
+    ? 'Đang tạo đơn đặt sân...'
+    : 'Đến thanh toán'}
 
-              className="btn btn-secondary"
+  <ArrowRight size={18} />
+</button>
 
-              onClick={() => setRetry(
-                previous => previous + 1
-              )}
+<p style={{
+  fontSize: '0.75rem',
+  color: 'var(--sb-text-muted)',
+  textAlign: 'center',
+  marginTop: '12px'
+}}>
+  Khi tiếp tục, hệ thống sẽ kiểm tra lại lịch sân,
+  tính lại giá và tạo đơn giữ chỗ trong 1 giờ.
+</p>
 
-              style={{
-                width: '100%',
-                marginBottom: '12px'
-              }}
-
-            >
-
-              Kiểm tra lại lịch sân
-
-            </button>
-
-            {/* Chưa kích hoạt tạo booking */}
-            <button
-
-              type="button"
-
-              className="btn btn-primary btn-lg"
-
-              disabled
-
-              style={{ width: '100%' }}
-
-            >
-
-              Đến thanh toán
-
-              <ArrowRight size={18} />
-
-            </button>
-
-            <p style={{
-              fontSize: '0.75rem',
-              color: 'var(--sb-text-muted)',
-              textAlign: 'center',
-              marginTop: '12px'
-            }}>
-
-              Chức năng tạo đơn đặt sân
-              đang được hoàn thiện.
-
-            </p>
 
           </div>
 

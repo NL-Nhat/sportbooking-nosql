@@ -28,6 +28,33 @@ public class CustomerBookingController {
 
     private final CustomerBookingReservationService
             reservationService;
+    @GetMapping("/{bookingId}")
+    @Operation(summary = "Xem chi tiết đơn đặt sân của khách hàng")
+    public ResponseEntity<ApiSuccessResponse<BookingView>>
+    getMyBooking(
+
+            @Parameter(hidden = true)
+            @RequestHeader(
+                    value = HttpHeaders.AUTHORIZATION,
+                    required = false
+            )
+            String authorizationHeader,
+
+            @PathVariable("bookingId")
+            String bookingId
+    ) {
+        BookingView booking = reservationService.getMyBooking(
+                authorizationHeader,
+                bookingId
+        );
+
+        return ResponseEntity.ok(
+                ApiSuccessResponse.success(
+                        "Lấy chi tiết đơn đặt sân thành công",
+                        booking
+                )
+        );
+    }
 
     @PostMapping
     @Operation(
