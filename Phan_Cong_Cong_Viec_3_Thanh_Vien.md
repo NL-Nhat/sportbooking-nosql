@@ -115,14 +115,68 @@
 
 
 
+
 - **Bước 4: Chọn nhiều khung giờ, Nhập thông tin & Tạo đơn Giữ chỗ 1 giờ — `HOLD` (`bookings`, `booking_slots`)**
-  - [ ] Kiểm tra giao diện trang Xác nhận đặt sân (`/checkout/:courtId` — `CheckoutPage.jsx`): hiển thị danh sách nhiều khung giờ khách đã chọn, tự động điền sẵn Họ tên và Số điện thoại từ tài khoản đang đăng nhập (chỉ nhập thông tin cá nhân & ghi chú, chưa chọn phương thức thanh toán ở bước này).
-  - [ ] Làm API tạo đơn đặt sân và khóa giữ chỗ 1 giờ (`POST /api/v1/bookings`):
-    - Tính lại giá từng khung giờ ở Backend từ `price_rules`: tính `subtotalAmount`, `totalAmount = subtotalAmount`, và tiền cọc bắt buộc 20% (`depositRequired = totalAmount * 0.20`).
-    - Thiết lập thời hạn giữ chỗ 1 giờ: `holdExpiresAt = Instant.now().plusSeconds(3600)`.
-    - Tạo các bản ghi trong `booking_slots` với `status = "HOLD"`, `expiresAt = holdExpiresAt` (chống đặt trùng lịch nhờ Unique Partial Index `uniq_active_court_slot`, trả về `409 Conflict` nếu khung giờ vừa có người khác giữ hoặc đặt).
-    - Lưu đơn vào `bookings` với mã `bookingCode` duy nhất, `status = "HOLD"`, `paymentStatus = "UNPAID"`, `paidAmount = 0`, `remainingAmount = totalAmount`.
-  - [ ] Kết nối nút *"Đến thanh toán"* trên `CheckoutPage.jsx` với API `POST /api/v1/bookings` để chuyển sang trang `/payment/:bookingId`.
+  - [x] Kết nối nút Tiến hành đặt sân trên trang chi tiết sân với trang Checkout (`/checkout/:courtId`).
+  - [x] Kiểm tra quyền truy cập của tài khoản CUSTOMER.
+  - [x] Chuyển hướng khách chưa đăng nhập đến Login và giữ thông tin đặt sân.
+  - [x] Truyền ngày đặt và danh sách ID các khung giờ đã chọn sang Checkout.
+  - [x] Khôi phục các khung giờ còn hợp lệ khi quay lại trang chi tiết sân.
+  - [x] Kết nối Checkout với API chi tiết sân và API availability.
+  - [x] Tự động điền họ tên, số điện thoại và email từ tài khoản đang đăng nhập.
+  - [x] Bổ sung kiểm tra dữ liệu thông tin cá nhân và ghi chú.
+  - [x] Hiển thị danh sách khung giờ, tổng tiền và tiền cọc dự kiến 20%.
+  - [x] Xây dựng API tạo đơn đặt sân và khóa giữ chỗ 1 giờ (`POST /api/v1/bookings`):
+    - Xác thực tài khoản và lấy customerId từ Backend.
+    - Kiểm tra tính hợp lệ của sân, ngày đặt và danh sách khung giờ.
+    - Kiểm tra lại lịch trống và tính giá từ price_rules.
+    - Tính tổng tiền (`priceDetails.originalAmount`) và tiền cọc 20%.
+    - Tạo booking với bookingCode duy nhất, status = "PENDING_PAYMENT", paymentStatus = "UNPAID".
+    - Thiết lập paidAmount = 0 và remainingAmount bằng tổng tiền.
+    - Thiết lập holdExpiresAt bằng thời điểm tạo đơn cộng 3600 giây.
+    - Tạo các booking_slots với status = "HOLD" và expiresAt = holdExpiresAt.
+    - Sử dụng MongoDB Transaction để lưu booking và toàn bộ booking_slots.
+    - Sử dụng Unique Partial Index chống đặt trùng khung giờ.
+    - Xử lý giải phóng slot HOLD hết hạn khi đặt lại.
+    - Sử dụng Idempotency-Key để xử lý yêu cầu gửi lặp.
+    - Trả về HTTP 409 khi khung giờ không còn khả dụng.
+    - Từ chối tạo đơn nếu Database không đáp ứng điều kiện transaction hoặc index.
+  - [x] Xây dựng API lấy chi tiết booking (`GET /api/v1/bookings/{bookingId}`), kiểm tra quyền sở hữu đơn của khách hàng.
+  - [x] Tạo CustomerBookingService.java để xử lý kiểm tra và tính tiền.
+  - [x] Tạo CustomerBookingReservationService.java để xử lý transaction, giữ chỗ và xem đơn.
+  - [x] Tạo CustomerBookingController.java và CreateCustomerBookingRequest.java.
+  - [x] Tạo customerBookingService.js để kết nối Frontend với API thật.
+  - [x] Kết nối nút Đến thanh toán trên CheckoutPage.jsx với API tạo booking.
+  - [x] Xử lý chống gửi nhiều yêu cầu đồng thời trên cùng giao diện.
+  - [x] Lưu yêu cầu chưa xác nhận trong sessionStorage để gửi lại với cùng Idempotency-Key.
+  - [x] Chuyển sang trang `/payment/:bookingId` sau khi tạo booking thành công.
+  - [x] Kết nối PaymentPage.jsx với dữ liệu booking thật, loại bỏ Mock Service khỏi trang.
+  - [x] Hiển thị mã đơn, danh sách khung giờ, tổng tiền, tiền cọc và trạng thái thanh toán.
+  - [x] Hiển thị đồng hồ đếm ngược thời hạn giữ chỗ.
+  - [x] Xử lý trạng thái loading, error và thử lại khi tải thông tin thất bại.
+  - [x] Bổ sung 14 unit test trong CustomerBookingServiceTest.java.
+  - [x] Bổ sung 11 unit test trong CustomerBookingReservationServiceTest.java.
+  - [x] Bổ sung 4 integration test trong CustomerBookingReservationIntegrationTest.java:
+    - Tạo booking nhiều slot và gửi lại cùng yêu cầu.
+    - Rollback transaction khi một trong các slot bị trùng.
+    - Kiểm tra hai yêu cầu đặt sân đồng thời.
+    - Kiểm tra đặt lại slot HOLD đã hết hạn.
+
+  **Ghi chú:**
+  - Sử dụng PENDING_PAYMENT cho booking cha và HOLD cho booking_slots theo Model hiện tại của nhóm.
+  - MongoDB cần chạy Replica Set và có Unique Partial Index trên courtId, slotDate, startAt với điều kiện status thuộc HOLD hoặc BOOKED.
+  - Đã kiểm thử API tạo booking thành công với HTTP 201 trên MongoDB Replica Set local.
+  - Integration test sử dụng Database riêng có tiền tố sportbooking_it_, không ghi vào sportbooking_db.
+  - Cần xác nhận kết quả chạy toàn bộ unit test và integration test trước khi tích hợp.
+  - Thông tin liên hệ sử dụng hồ sơ tài khoản hiện tại. Việc lưu thông tin người nhận sân riêng cần thống nhất và bổ sung Model.
+  - Giá được Backend tính lại tại thời điểm tạo booking.
+  - API xem booking đã kiểm tra quyền sở hữu; việc kiểm tra điều kiện thanh toán và thời hạn giữ chỗ sẽ được hoàn thiện tại Bước 5.
+  - Chưa thực hiện giao dịch thanh toán hoặc xác nhận thanh toán.
+  - Tác vụ tự động cập nhật booking hết hạn sẽ được thực hiện tại Bước 7.
+  - Cần phối hợp với OWNER để kiểm tra trường hợp thay đổi lịch hoạt động hoặc khóa sân đồng thời với khách đặt.
+  - Không thay đổi cấu trúc Model, Repository, cấu hình MongoDB dùng chung hoặc mã nguồn của phân hệ OWNER và ADMIN.
+
+
 
 - **Bước 5: Thanh toán 100% hoặc Đặt cọc 20% & Xác nhận Đơn đặt sân (`payments`, `bookings`, `booking_slots`)**
   - [ ] Làm API lấy thông tin đơn đặt sân để thanh toán (`GET /api/v1/bookings/{id}`): kiểm tra đơn thuộc về `currentUser.id` và kiểm tra thời hạn giữ chỗ `holdExpiresAt`.
