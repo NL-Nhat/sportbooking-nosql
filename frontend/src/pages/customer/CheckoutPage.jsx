@@ -101,6 +101,91 @@ export function CheckoutPage() {
 
   const [retry, setRetry] = useState(0);
 
+// Thông tin mặc định từ tài khoản
+const defaultContact = {
+  fullName: user?.fullName || '',
+  phone: user?.phone || '',
+  email: user?.email || '',
+  note: ''
+};
+
+// Lưu thông tin người đặt sân đang nhập
+const [contactDraft, setContactDraft] = useState(null);
+
+// Chỉ sử dụng dữ liệu nháp của tài khoản hiện tại
+const currentDraft =
+  contactDraft?.userId === user?.id
+    ? contactDraft
+    : null;
+
+const contact = currentDraft?.values || defaultContact;
+
+const checked = currentDraft?.checked || false;
+
+// Cập nhật thông tin người đặt sân
+const handleContactChange = (field, value) => {
+  setContactDraft({
+    userId: user?.id,
+    values: {
+      ...contact,
+      [field]: value
+    },
+    checked
+  });
+};
+
+// Chuẩn hóa dữ liệu
+const normalizedContact = {
+  fullName: contact.fullName.trim(),
+  phone: contact.phone.replace(/[\s-]/g, ''),
+  email: contact.email.trim(),
+  note: contact.note.trim()
+};
+
+// Kiểm tra dữ liệu đầu vào
+const contactErrors = {};
+
+if (!normalizedContact.fullName) {
+  contactErrors.fullName = 'Vui lòng nhập họ và tên.';
+} else if (normalizedContact.fullName.length < 2) {
+  contactErrors.fullName = 'Họ tên phải có ít nhất 2 ký tự.';
+} else if (normalizedContact.fullName.length > 100) {
+  contactErrors.fullName = 'Họ tên không được vượt quá 100 ký tự.';
+}
+
+if (!normalizedContact.phone) {
+  contactErrors.phone = 'Vui lòng nhập số điện thoại.';
+} else if (
+  !/^(?:0\d{9}|\+84\d{9})$/.test(normalizedContact.phone)
+) {
+  contactErrors.phone = 'Số điện thoại không hợp lệ.';
+}
+
+if (
+  normalizedContact.email &&
+  !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedContact.email)
+) {
+  contactErrors.email = 'Email không đúng định dạng.';
+}
+
+if (normalizedContact.note.length > 500) {
+  contactErrors.note = 'Ghi chú không được vượt quá 500 ký tự.';
+}
+
+// Kiểm tra tất cả thông tin
+const isContactValid =
+  Object.keys(contactErrors).length === 0;
+
+// Xử lý nút kiểm tra thông tin
+const handleCheckContact = () => {
+  setContactDraft({
+    userId: user?.id,
+    values: contact,
+    checked: true
+  });
+};
+
+
   const requestKey = JSON.stringify([
     courtId,
     query,
@@ -442,52 +527,207 @@ export function CheckoutPage() {
                 Thông tin người đặt sân
               </h3>
 
+              
+              {/* Họ và tên */}
               <div className="form-group">
-
-                <label className="form-label">
-                  Họ và tên
+                <label
+                  htmlFor="booking-fullname"
+                  className="form-label"
+                >
+                  Họ và tên <span className="required">*</span>
                 </label>
 
                 <input
+                  id="booking-fullname"
                   type="text"
                   className="form-control"
-                  value={user?.fullName || ''}
-                  placeholder="Chưa cập nhật họ tên"
-                  readOnly
+                  value={contact.fullName}
+                  onChange={(e) =>
+                    handleContactChange('fullName', e.target.value)
+                  }
+                  placeholder="Nhập họ và tên người nhận sân"
+                  maxLength={100}
+                  autoComplete="name"
+                  required
+                  aria-invalid={checked && Boolean(contactErrors.fullName)}
+                  style={{
+                    borderColor:
+                      checked && contactErrors.fullName
+                        ? '#DC2626'
+                        : undefined
+                  }}
                 />
 
+                {checked && contactErrors.fullName && (
+                  <div style={{
+                    color: '#DC2626',
+                    fontSize: '0.8rem',
+                    marginTop: '6px'
+                  }}>
+                    {contactErrors.fullName}
+                  </div>
+                )}
               </div>
 
+              {/* Số điện thoại */}
               <div className="form-group">
-
-                <label className="form-label">
-                  Số điện thoại
+                <label
+                  htmlFor="booking-phone"
+                  className="form-label"
+                >
+                  Số điện thoại <span className="required">*</span>
                 </label>
 
                 <input
+                  id="booking-phone"
                   type="tel"
                   className="form-control"
-                  value={user?.phone || ''}
-                  placeholder="Chưa cập nhật số điện thoại"
-                  readOnly
+                  value={contact.phone}
+                  onChange={(e) =>
+                    handleContactChange('phone', e.target.value)
+                  }
+                  placeholder="Nhập số điện thoại liên hệ"
+                  maxLength={20}
+                  autoComplete="tel"
+                  required
+                  aria-invalid={checked && Boolean(contactErrors.phone)}
+                  style={{
+                    borderColor:
+                      checked && contactErrors.phone
+                        ? '#DC2626'
+                        : undefined
+                  }}
                 />
 
+                {checked && contactErrors.phone && (
+                  <div style={{
+                    color: '#DC2626',
+                    fontSize: '0.8rem',
+                    marginTop: '6px'
+                  }}>
+                    {contactErrors.phone}
+                  </div>
+                )}
               </div>
 
+              {/* Email */}
               <div className="form-group">
-
-                <label className="form-label">
+                <label
+                  htmlFor="booking-email"
+                  className="form-label"
+                >
                   Email
                 </label>
 
                 <input
+                  id="booking-email"
                   type="email"
                   className="form-control"
-                  value={user?.email || ''}
-                  readOnly
+                  value={contact.email}
+                  onChange={(e) =>
+                    handleContactChange('email', e.target.value)
+                  }
+                  placeholder="Nhập địa chỉ email"
+                  autoComplete="email"
+                  maxLength={254}
+                  aria-invalid={checked && Boolean(contactErrors.email)}
+                  style={{
+                    borderColor:
+                      checked && contactErrors.email
+                        ? '#DC2626'
+                        : undefined
+                  }}
                 />
 
+                {checked && contactErrors.email && (
+                  <div style={{
+                    color: '#DC2626',
+                    fontSize: '0.8rem',
+                    marginTop: '6px'
+                  }}>
+                    {contactErrors.email}
+                  </div>
+                )}
               </div>
+
+              {/* Ghi chú */}
+              <div className="form-group">
+                <label
+                  htmlFor="booking-note"
+                  className="form-label"
+                >
+                  Ghi chú cho chủ sân
+                </label>
+
+                <textarea
+                  id="booking-note"
+                  className="form-control"
+                  rows={4}
+                  value={contact.note}
+                  onChange={(e) =>
+                    handleContactChange('note', e.target.value)
+                  }
+                  placeholder="Ví dụ: Chuẩn bị bóng, áo tập..."
+                  maxLength={500}
+                  style={{ resize: 'vertical' }}
+                />
+
+                <div style={{
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  color: 'var(--sb-text-muted)',
+                  fontSize: '0.75rem',
+                  marginTop: '6px'
+                }}>
+                  {contact.note.length}/500 ký tự
+                </div>
+              </div>
+
+              {/* Kiểm tra thông tin */}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleCheckContact}
+                style={{ width: '100%' }}
+              >
+                Kiểm tra thông tin
+              </button>
+
+              {/* Thông báo kết quả */}
+              {checked && (
+                <div
+                  role="status"
+                  style={{
+                    padding: '12px',
+                    marginTop: '16px',
+                    borderRadius: '8px',
+                    fontSize: '0.85rem',
+                    lineHeight: 1.6,
+                    backgroundColor: isContactValid
+                      ? '#DCFCE7'
+                      : '#FEE2E2',
+                    color: isContactValid
+                      ? '#166534'
+                      : '#B91C1C'
+                  }}
+                >
+                  {isContactValid
+                    ? 'Thông tin hợp lệ. Bạn chưa tạo đơn đặt sân.'
+                    : 'Vui lòng kiểm tra lại các thông tin chưa hợp lệ.'
+                  }
+                </div>
+              )}
+
+              <p style={{
+                fontSize: '0.75rem',
+                color: 'var(--sb-text-muted)',
+                marginTop: '12px',
+                marginBottom: 0
+              }}>
+                Thay đổi tại đây không cập nhật hồ sơ tài khoản.
+                Thông tin liên hệ hiện chỉ được lưu tạm trên trang.
+              </p>
+
 
             </div>
 
