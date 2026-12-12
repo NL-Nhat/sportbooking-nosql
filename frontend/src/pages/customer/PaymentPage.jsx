@@ -1,7 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext.jsx';
+import { useToast } from '../../contexts/ToastContext.jsx';
 import { customerBookingService } from '../../services/customerBookingService.js';
+import {
+  customerPaymentService,
+  readPaymentAttempt,
+  savePaymentAttempt,
+  clearPaymentAttempt
+} from '../../services/customerPaymentService.js';
 import { publicCourtService } from '../../services/publicCourtService.js';
 import { StatusBadge } from '../../components/ui/StatusBadge.jsx';
 import { formatCurrency, formatDate } from '../../utils/formatters.js';
@@ -13,7 +20,9 @@ import {
   AlertCircle,
   CheckCircle2,
   RefreshCw,
-  Wallet
+  Wallet,
+  ReceiptText,
+  Info
 } from 'lucide-react';
 
 const VALID_PAYMENT_OPTIONS = ['DEPOSIT_20_PERCENT', 'FULL_PAYMENT'];
@@ -26,6 +35,17 @@ const PAYMENT_STATUS_LABELS = {
   PARTIALLY_REFUNDED: 'Hoàn tiền một phần',
   REFUNDED: 'Đã hoàn tiền',
   PAYMENT_FAILED: 'Thanh toán thất bại'
+};
+
+const PAYMENT_METHOD_LABELS = {
+  ONLINE: 'Trực tuyến',
+  BANK_TRANSFER: 'Chuyển khoản',
+  CASH: 'Tiền mặt'
+};
+
+const PAYMENT_OPTION_LABELS = {
+  DEPOSIT_20_PERCENT: 'Đặt cọc 20%',
+  FULL_PAYMENT: 'Thanh toán 100%'
 };
 
 // Hiển thị giờ theo múi giờ Việt Nam
@@ -111,17 +131,22 @@ export function PaymentPage() {
     isCustomer,
     loading: authLoading
   } = useAuth();
+  const { showToast } = useToast();
 
   const [result, setResult] = useState(null);
   const [retry, setRetry] = useState(0);
   const [nowPerf, setNowPerf] = useState(() => performance.now());
   const [selectedOptionState, setSelectedOptionState] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitErrorState, setSubmitErrorState] = useState(null);
+  const [attemptRevision, setAttemptRevision] = useState(0);
+  const submittingRef = useRef(false);
 
   const requestKey = JSON.stringify([bookingId, user?.id, retry]);
-  const selectionScope = `${user?.id || ''}:${bookingId || ''}`;
+  const selectionScope = user?.id && bookingId ? `${user.id}:${bookingId}` : '';
   const loginUrl = `/login?redirect=${encodeURIComponent(`/payment/${bookingId}`)}`;
 
-  // Lấy booking thật từ Backend
+  // Lấy booking và danh sách payment thật từ Backend; ghi nhận mốc thời gian ngay khi có booking
   useEffect(() => {
     if (authLoading || !isAuthenticated || !isCustomer) {
       return;
@@ -129,20 +154,44 @@ export function PaymentPage() {
 
     let active = true;
 
-    const loadBooking = async () => {
+    const loadBookingAndPayments = async () => {
       try {
-        const booking = await customerBookingService.getById(bookingId);
-        const receivedAtPerf = performance.now();
+        const bookingPromise = customerBookingService.getById(bookingId).then((data) => ({
+          booking: data,
+          receivedAtPerf: performance.now()
+        }));
+        const paymentsPromise = customerPaymentService
+          .getByBookingId(bookingId)
+          .then((list) => ({ list, error: '' }))
+          .catch((err) => ({
+            list: [],
+            error: err.message || 'Không thể tải danh sách giao dịch thanh toán.'
+          }));
+
+        const [{ booking, receivedAtPerf }, paymentsResult] = await Promise.all([
+          bookingPromise,
+          paymentsPromise
+        ]);
+
         const court = await publicCourtService
           .getById(booking.courtId)
           .catch(() => null);
 
         if (active) {
-          setNowPerf(receivedAtPerf);
+          const pending = paymentsResult.list.find((p) => p?.status === 'PENDING');
+          const savedAttempt = readPaymentAttempt(selectionScope);
+          if (pending && savedAttempt?.request?.paymentOption === pending.paymentOption) {
+            clearPaymentAttempt(selectionScope);
+            setAttemptRevision((prev) => prev + 1);
+          }
+
+          setNowPerf(performance.now());
           setResult({
             key: requestKey,
             booking,
             court,
+            payments: paymentsResult.list,
+            paymentsError: paymentsResult.error,
             receivedAtPerf,
             error: ''
           });
@@ -153,6 +202,8 @@ export function PaymentPage() {
             key: requestKey,
             booking: null,
             court: null,
+            payments: [],
+            paymentsError: '',
             receivedAtPerf: performance.now(),
             error: err.message || 'Không thể tải thông tin đơn đặt sân.'
           });
@@ -160,12 +211,12 @@ export function PaymentPage() {
       }
     };
 
-    loadBooking();
+    loadBookingAndPayments();
 
     return () => {
       active = false;
     };
-  }, [bookingId, requestKey, authLoading, isAuthenticated, isCustomer]);
+  }, [bookingId, requestKey, selectionScope, authLoading, isAuthenticated, isCustomer]);
 
   // Cập nhật đồng hồ giữ chỗ mỗi giây dựa trên performance.now()
   useEffect(() => {
@@ -178,7 +229,17 @@ export function PaymentPage() {
   const currentResult = result?.key === requestKey ? result : null;
   const booking = currentResult?.booking;
   const court = currentResult?.court;
+  const payments = currentResult?.payments ?? [];
+  const paymentsError = currentResult?.paymentsError || '';
   const error = currentResult?.error || '';
+  const submitError = submitErrorState?.scope === selectionScope ? submitErrorState.message : '';
+
+  const savedAttempt = selectionScope
+    ? readPaymentAttempt(`${selectionScope}` + (attemptRevision >= 0 ? '' : ''))
+    : null;
+  const hasLockedAttempt =
+    Boolean(savedAttempt?.idempotencyKey) &&
+    VALID_PAYMENT_OPTIONS.includes(savedAttempt?.request?.paymentOption);
 
   if (authLoading) {
     return (
@@ -234,7 +295,7 @@ export function PaymentPage() {
     );
   }
 
-  // Tính thời hạn giữ chỗ dựa theo serverTime và holdExpiresAt
+  // Tính thời hạn giữ chỗ dựa theo serverTime và holdExpiresAt (tính cả thời gian tải thông tin sân)
   const serverTimeMs = parseTimestampMs(booking.serverTime);
   const expiresAtMs = parseTimestampMs(booking.holdExpiresAt);
   const hasValidTimer = serverTimeMs !== null && expiresAtMs !== null;
@@ -274,21 +335,150 @@ export function PaymentPage() {
     isHoldActive &&
     hasValidPriceForPayment;
 
+  const pendingPayment = payments.find((p) => p?.status === 'PENDING') || null;
+  const hasPendingPayment = Boolean(pendingPayment);
+
   const scopedOption =
     selectedOptionState?.scope === selectionScope &&
     VALID_PAYMENT_OPTIONS.includes(selectedOptionState.value)
       ? selectedOptionState.value
       : null;
-  const paymentOption = scopedOption || resolveDefaultPaymentOption(booking);
+
+  const paymentOption = hasLockedAttempt
+    ? savedAttempt.request.paymentOption
+    : scopedOption || resolveDefaultPaymentOption(booking);
+
+  const hasOptionMismatchBlocker =
+    VALID_PAYMENT_OPTIONS.includes(booking.paymentOption) &&
+    paymentOption !== booking.paymentOption;
+
+  const canCreatePaymentRequest =
+    canStartPayment &&
+    !hasPendingPayment &&
+    !paymentsError &&
+    !hasOptionMismatchBlocker;
 
   const handlePaymentOptionChange = (option) => {
-    if (!canStartPayment || !VALID_PAYMENT_OPTIONS.includes(option)) {
+    if (
+      !canStartPayment ||
+      hasPendingPayment ||
+      hasLockedAttempt ||
+      submitting ||
+      !VALID_PAYMENT_OPTIONS.includes(option)
+    ) {
       return;
     }
+    setSubmitErrorState(null);
     setSelectedOptionState({
       scope: selectionScope,
       value: option
     });
+  };
+
+  const handleRefreshStatus = () => {
+    setSubmitErrorState(null);
+    setRetry((previous) => previous + 1);
+  };
+
+  const handleCreatePayment = async () => {
+    if (
+      submittingRef.current ||
+      authLoading ||
+      !isAuthenticated ||
+      !isCustomer ||
+      !canCreatePaymentRequest
+    ) {
+      return;
+    }
+
+    const currentElapsedMs = Math.max(0, performance.now() - currentResult.receivedAtPerf);
+    const currentRemainingMs = hasValidTimer
+      ? Math.max(0, expiresAtMs - (serverTimeMs + currentElapsedMs))
+      : 0;
+    if (currentRemainingMs <= 0) {
+      showToast('Thời hạn giữ chỗ đã hết. Đang tải lại trạng thái đơn.', 'warning');
+      setRetry((previous) => previous + 1);
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setSubmitErrorState(null);
+
+    let attempt = readPaymentAttempt(selectionScope);
+    const hasValidSavedAttempt =
+      Boolean(attempt?.idempotencyKey) &&
+      VALID_PAYMENT_OPTIONS.includes(attempt?.request?.paymentOption);
+
+    if (!hasValidSavedAttempt) {
+      attempt = {
+        idempotencyKey: crypto.randomUUID(),
+        request: { paymentOption }
+      };
+      try {
+        savePaymentAttempt(selectionScope, attempt);
+        setAttemptRevision((prev) => prev + 1);
+      } catch {
+        submittingRef.current = false;
+        setSubmitting(false);
+        showToast('Không thể lưu thông tin yêu cầu thanh toán trong trình duyệt.', 'error');
+        return;
+      }
+    }
+
+    try {
+      await customerPaymentService.createPayment(
+        bookingId,
+        attempt.request,
+        attempt.idempotencyKey
+      );
+
+      clearPaymentAttempt(selectionScope);
+      setAttemptRevision((prev) => prev + 1);
+      showToast(
+        'Đã tạo yêu cầu thanh toán ở trạng thái chờ xử lý (PENDING). Chưa ghi nhận thu tiền thực tế.',
+        'info'
+      );
+      setRetry((previous) => previous + 1);
+    } catch (err) {
+      const code = err?.errorCode;
+      const message = err?.message || 'Không thể tạo yêu cầu thanh toán.';
+
+      const isUncertainResult =
+        err?.status === 0 ||
+        code === 'NETWORK_ERROR' ||
+        code === 'PAYMENT_TRANSACTION_UNAVAILABLE' ||
+        (typeof err?.status === 'number' && err.status >= 500);
+
+      if (isUncertainResult) {
+        const retryMsg =
+          `${message} Hệ thống đã giữ nguyên mã Idempotency-Key; vui lòng nhấn lại nút tạo yêu cầu để kiểm tra an toàn.`;
+        setSubmitErrorState({ scope: selectionScope, message: retryMsg });
+        showToast(message, 'warning');
+      } else {
+        clearPaymentAttempt(selectionScope);
+        setAttemptRevision((prev) => prev + 1);
+        setSubmitErrorState({ scope: selectionScope, message });
+        showToast(message, 'error');
+
+        if (
+          code === 'PAYMENT_ALREADY_PENDING' ||
+          code === 'HOLD_EXPIRED' ||
+          code === 'BOOKING_SLOTS_NOT_AVAILABLE' ||
+          code === 'BOOKING_ALREADY_CONFIRMED' ||
+          code === 'BOOKING_CANCELLED' ||
+          code === 'BOOKING_EXPIRED' ||
+          code === 'BOOKING_COMPLETED' ||
+          code === 'INITIAL_PAYMENT_ALREADY_PAID' ||
+          code === 'PAYMENT_STATUS_NOT_ELIGIBLE'
+        ) {
+          setRetry((previous) => previous + 1);
+        }
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   const amountDueNow = canStartPayment
@@ -307,11 +497,16 @@ export function PaymentPage() {
     hasValidTimer
   );
 
-  const paymentButtonText = canStartPayment
-    ? (paymentOption === 'DEPOSIT_20_PERCENT'
-      ? `Đặt cọc ${formatCurrency(depositRequired)}`
-      : `Thanh toán ${formatCurrency(totalAmount)}`)
-    : 'Không thể bắt đầu thanh toán';
+  let paymentButtonText = 'Không thể tạo yêu cầu thanh toán';
+  if (submitting) {
+    paymentButtonText = 'Đang tạo yêu cầu thanh toán...';
+  } else if (hasPendingPayment) {
+    paymentButtonText = 'Đã có yêu cầu thanh toán đang chờ xử lý';
+  } else if (canStartPayment) {
+    paymentButtonText = paymentOption === 'DEPOSIT_20_PERCENT'
+      ? `Tạo yêu cầu thanh toán (Cọc ${formatCurrency(depositRequired)})`
+      : `Tạo yêu cầu thanh toán (${formatCurrency(totalAmount)})`;
+  }
 
   const paymentOptionsConfig = [
     {
@@ -538,8 +733,153 @@ export function PaymentPage() {
           </div>
         </div>
 
-        {/* Lựa chọn hình thức thanh toán (chỉ hiển thị khi đủ điều kiện) */}
-        {canStartPayment && (
+        {/* Giao dịch thanh toán hiện có của đơn */}
+        {(paymentsError || payments.length > 0) && (
+          <div className="card" style={{ padding: '24px', marginBottom: '24px' }}>
+            <h3 style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              marginBottom: '14px'
+            }}>
+              <ReceiptText size={20} color="var(--sb-primary-700)" />
+              Yêu cầu & giao dịch thanh toán hiện có
+            </h3>
+
+            {paymentsError && (
+              <div style={{
+                padding: '12px 14px',
+                borderRadius: 'var(--sb-radius-sm)',
+                backgroundColor: 'var(--sb-danger-bg)',
+                color: '#991B1B',
+                fontSize: '0.875rem',
+                marginBottom: payments.length > 0 ? '14px' : 0
+              }}>
+                {paymentsError} Vui lòng nhấn kiểm tra lại trạng thái đơn trước khi tạo yêu cầu mới.
+              </div>
+            )}
+
+            {hasPendingPayment && (
+              <div style={{
+                padding: '14px 16px',
+                borderRadius: 'var(--sb-radius-md)',
+                backgroundColor: 'var(--sb-info-bg)',
+                border: '1px solid var(--sb-info)',
+                color: '#1E3A5F',
+                fontSize: '0.875rem',
+                marginBottom: '16px',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '10px'
+              }}>
+                <Info size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <strong>Đơn đặt sân đã có yêu cầu thanh toán đang chờ xử lý (PENDING).</strong>
+                  <div style={{ marginTop: '4px', lineHeight: 1.5 }}>
+                    Hệ thống hiện chưa tích hợp cổng thanh toán trực tuyến nên giao dịch chưa
+                    được thu tiền thực tế. Bạn không thể tạo thêm yêu cầu mới khi yêu cầu này
+                    đang chờ xử lý.
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {payments.map((payment) => (
+                <div
+                  key={payment.paymentId}
+                  style={{
+                    padding: '14px 16px',
+                    borderRadius: 'var(--sb-radius-md)',
+                    backgroundColor: 'var(--sb-background)',
+                    border: '1px solid var(--sb-border)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px'
+                  }}
+                >
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '8px'
+                  }}>
+                    <div>
+                      <span style={{ fontSize: '0.8rem', color: 'var(--sb-text-muted)' }}>
+                        Mã yêu cầu:{' '}
+                      </span>
+                      <strong style={{
+                        fontFamily: 'var(--sb-font-mono)',
+                        fontSize: '0.875rem',
+                        wordBreak: 'break-all'
+                      }}>
+                        {payment.paymentId}
+                      </strong>
+                    </div>
+                    <StatusBadge status={payment.status} />
+                  </div>
+
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                    gap: '8px',
+                    fontSize: '0.85rem'
+                  }}>
+                    <div>
+                      <span style={{ color: 'var(--sb-text-muted)' }}>Hình thức: </span>
+                      <strong>
+                        {PAYMENT_OPTION_LABELS[payment.paymentOption] || payment.paymentType}
+                      </strong>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--sb-text-muted)' }}>Phương thức: </span>
+                      <strong>{PAYMENT_METHOD_LABELS[payment.method] || payment.method}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--sb-text-muted)' }}>Số tiền: </span>
+                      <strong style={{ color: 'var(--sb-primary-700)' }}>
+                        {formatCurrency(payment.amount)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--sb-text-muted)' }}>Mã giao dịch: </span>
+                      <strong>
+                        {payment.transactionCode || 'Chưa có (chờ cổng thanh toán)'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--sb-text-muted)' }}>Thời điểm tạo: </span>
+                      <span>{formatVietnamTime(payment.createdAt, true)}</span>
+                    </div>
+                    {payment.projectedRemainingAmount !== null &&
+                      payment.projectedRemainingAmount !== undefined && (
+                        <div>
+                          <span style={{ color: 'var(--sb-text-muted)' }}>Còn lại dự kiến: </span>
+                          <strong>{formatCurrency(payment.projectedRemainingAmount)}</strong>
+                        </div>
+                      )}
+                  </div>
+
+                  {payment.failureReason && (
+                    <div style={{
+                      fontSize: '0.825rem',
+                      color: '#991B1B',
+                      backgroundColor: 'var(--sb-danger-bg)',
+                      padding: '8px 10px',
+                      borderRadius: 'var(--sb-radius-sm)'
+                    }}>
+                      Ghi chú: {payment.failureReason}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Lựa chọn hình thức thanh toán (chỉ hiển thị khi đủ điều kiện và chưa có Payment PENDING) */}
+        {canStartPayment && !hasPendingPayment && (
           <div className="card" style={{ padding: '24px', marginBottom: '24px' }}>
             <h3 style={{
               display: 'flex',
@@ -554,6 +894,21 @@ export function PaymentPage() {
               Vui lòng chọn đặt cọc 20% để giữ sân hoặc thanh toán 100% toàn bộ đơn.
             </p>
 
+            {hasLockedAttempt && (
+              <div style={{
+                padding: '12px 14px',
+                borderRadius: 'var(--sb-radius-sm)',
+                backgroundColor: 'var(--sb-warning-bg)',
+                border: '1px solid var(--sb-accent-500)',
+                color: '#92400E',
+                fontSize: '0.85rem',
+                marginBottom: '14px'
+              }}>
+                Đang có một yêu cầu thanh toán chưa xác minh được kết quả trước đó. Hệ thống giữ
+                nguyên lựa chọn và mã Idempotency-Key cũ để gửi lại an toàn.
+              </div>
+            )}
+
             <div
               role="radiogroup"
               aria-label="Hình thức thanh toán"
@@ -565,6 +920,7 @@ export function PaymentPage() {
             >
               {paymentOptionsConfig.map((option) => {
                 const isSelected = paymentOption === option.value;
+                const isLockedOut = hasLockedAttempt || submitting;
                 return (
                   <label
                     key={option.value}
@@ -582,7 +938,8 @@ export function PaymentPage() {
                       backgroundColor: isSelected
                         ? 'var(--sb-primary-50)'
                         : 'var(--sb-surface)',
-                      cursor: 'pointer',
+                      cursor: isLockedOut ? 'not-allowed' : 'pointer',
+                      opacity: isLockedOut && !isSelected ? 0.65 : 1,
                       transition: 'border-color var(--sb-transition), background-color var(--sb-transition)'
                     }}
                   >
@@ -593,6 +950,7 @@ export function PaymentPage() {
                         name="paymentOption"
                         value={option.value}
                         checked={isSelected}
+                        disabled={isLockedOut}
                         onChange={() => handlePaymentOptionChange(option.value)}
                         style={{
                           marginTop: '4px',
@@ -677,6 +1035,26 @@ export function PaymentPage() {
                 );
               })}
             </div>
+
+            {hasOptionMismatchBlocker && (
+              <div style={{
+                marginTop: '14px',
+                padding: '12px 14px',
+                borderRadius: 'var(--sb-radius-sm)',
+                backgroundColor: 'var(--sb-warning-bg)',
+                border: '1px solid var(--sb-accent-500)',
+                color: '#92400E',
+                fontSize: '0.85rem',
+                lineHeight: 1.5
+              }}>
+                Đơn đặt sân này được khởi tạo với hình thức{' '}
+                <strong>{PAYMENT_OPTION_LABELS[booking.paymentOption] || booking.paymentOption}</strong>.
+                Hệ thống hiện chưa hỗ trợ xác nhận hình thức khác với tùy chọn ban đầu của đơn;
+                vui lòng chọn lại{' '}
+                <strong>{PAYMENT_OPTION_LABELS[booking.paymentOption] || booking.paymentOption}</strong>{' '}
+                để tiếp tục tạo yêu cầu thanh toán.
+              </div>
+            )}
           </div>
         )}
 
@@ -716,7 +1094,7 @@ export function PaymentPage() {
             </div>
           ))}
 
-          {canStartPayment && (
+          {canStartPayment && !hasPendingPayment && (
             <div style={{
               marginTop: '16px',
               padding: '16px',
@@ -764,6 +1142,21 @@ export function PaymentPage() {
             </div>
           )}
 
+          {submitError && (
+            <div style={{
+              marginTop: '16px',
+              padding: '12px 14px',
+              borderRadius: 'var(--sb-radius-sm)',
+              backgroundColor: 'var(--sb-danger-bg)',
+              border: '1px solid var(--sb-danger)',
+              color: '#991B1B',
+              fontSize: '0.875rem',
+              lineHeight: 1.5
+            }}>
+              {submitError}
+            </div>
+          )}
+
           <div style={{
             display: 'flex',
             flexDirection: 'column',
@@ -773,21 +1166,25 @@ export function PaymentPage() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setRetry((previous) => previous + 1)}
+              onClick={handleRefreshStatus}
+              disabled={submitting}
               style={{ width: '100%' }}
             >
               <RefreshCw size={16} />
               Kiểm tra lại trạng thái đơn
             </button>
 
-            <button
-              type="button"
-              className="btn btn-primary btn-lg"
-              disabled
-              style={{ width: '100%' }}
-            >
-              {paymentButtonText}
-            </button>
+            {!hasPendingPayment && (
+              <button
+                type="button"
+                className="btn btn-primary btn-lg"
+                onClick={handleCreatePayment}
+                disabled={!canCreatePaymentRequest || submitting}
+                style={{ width: '100%' }}
+              >
+                {paymentButtonText}
+              </button>
+            )}
           </div>
 
           <p style={{
@@ -797,7 +1194,8 @@ export function PaymentPage() {
             marginTop: '12px',
             marginBottom: 0
           }}>
-            Chức năng thực hiện giao dịch thanh toán chưa được tích hợp ở bước này.
+            Hệ thống hiện chưa tích hợp cổng thanh toán trực tuyến. Thao tác trên chỉ tạo yêu cầu
+            thanh toán (PENDING) và giữ nguyên trạng thái chờ thanh toán của đơn đặt sân.
           </p>
         </div>
 
@@ -816,9 +1214,9 @@ export function PaymentPage() {
           <div>
             <strong>Lưu ý về chính sách thanh toán</strong>
             <p style={{ fontSize: '0.85rem', marginTop: '6px', marginBottom: 0 }}>
-              Thông tin đơn, thời hạn giữ chỗ và số tiền được lấy trực tiếp từ hệ thống.
-              Việc lựa chọn hình thức thanh toán trên trang này chưa thực hiện giao dịch
-              hay thay đổi trạng thái đơn đặt sân.
+              Thông tin đơn, thời hạn giữ chỗ và số tiền được kiểm tra trực tiếp bởi máy chủ.
+              Đơn đặt sân chỉ được xác nhận khi có giao dịch được xác thực thành công qua cổng
+              thanh toán; việc tạo yêu cầu thanh toán chưa thực hiện thu tiền.
             </p>
           </div>
         </div>
