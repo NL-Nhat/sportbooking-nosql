@@ -743,6 +743,8 @@ void testGetMyBookingInvalidDepositAndHalfUpRounding() throws Exception {
 
     // 123458 * 20% = 24691.6 -> HALF_UP = 24692
     Booking roundedBooking = existingBooking();
+    roundedBooking.getItems().get(0).setUnitPrice(BigDecimal.valueOf(123458));
+    roundedBooking.getItems().get(0).setAmount(BigDecimal.valueOf(123458));
     roundedBooking.getPriceDetails().setOriginalAmount(BigDecimal.valueOf(123458));
     roundedBooking.getPriceDetails().setDepositRequired(BigDecimal.valueOf(24692));
     roundedBooking.getPriceDetails().setRemainingAmount(BigDecimal.valueOf(123458));
@@ -835,6 +837,78 @@ void testGetMyBookingSlotAlreadyStarted() throws Exception {
     var afterStart = service.getMyBooking(TOKEN, booking.getId(), slotStart.plusSeconds(300));
     assertFalse(afterStart.paymentEligible());
     assertEquals("SLOT_ALREADY_STARTED", afterStart.paymentIneligibleCode());
+}
+
+// UT15: Kiem tra tinh nhat quan ngay, thoi luong, don gia va chong lan cua items
+@Test
+void testGetMyBookingStrictItemAndTotalConsistency() throws Exception {
+    Booking mismatchedDate = existingBooking();
+    mismatchedDate.getItems().get(0).setBookingDate(date.plusDays(1).toString());
+    when(mongoTemplate.findById(mismatchedDate.getId(), Booking.class)).thenReturn(mismatchedDate);
+    assertEquals(
+            "INVALID_BOOKING_ITEMS",
+            service.getMyBooking(TOKEN, mismatchedDate.getId(), mismatchedDate.getCreatedAt()).paymentIneligibleCode()
+    );
+
+    Booking mismatchedDuration = existingBooking();
+    mismatchedDuration.getItems().get(0).setDurationMinutes(90);
+    when(mongoTemplate.findById(mismatchedDuration.getId(), Booking.class)).thenReturn(mismatchedDuration);
+    assertEquals(
+            "INVALID_BOOKING_ITEMS",
+            service.getMyBooking(TOKEN, mismatchedDuration.getId(), mismatchedDuration.getCreatedAt()).paymentIneligibleCode()
+    );
+
+    Booking mismatchedTotalDuration = existingBooking();
+    mismatchedTotalDuration.setTotalDurationMinutes(120);
+    when(mongoTemplate.findById(mismatchedTotalDuration.getId(), Booking.class)).thenReturn(mismatchedTotalDuration);
+    assertEquals(
+            "INVALID_BOOKING_ITEMS",
+            service.getMyBooking(TOKEN, mismatchedTotalDuration.getId(), mismatchedTotalDuration.getCreatedAt()).paymentIneligibleCode()
+    );
+
+    Booking nullUnitPrice = existingBooking();
+    nullUnitPrice.getItems().get(0).setUnitPrice(null);
+    when(mongoTemplate.findById(nullUnitPrice.getId(), Booking.class)).thenReturn(nullUnitPrice);
+    assertEquals(
+            "INVALID_BOOKING_ITEMS",
+            service.getMyBooking(TOKEN, nullUnitPrice.getId(), nullUnitPrice.getCreatedAt()).paymentIneligibleCode()
+    );
+
+    Booking mismatchedItemAmount = existingBooking();
+    mismatchedItemAmount.getItems().get(0).setAmount(BigDecimal.valueOf(140000));
+    when(mongoTemplate.findById(mismatchedItemAmount.getId(), Booking.class)).thenReturn(mismatchedItemAmount);
+    assertEquals(
+            "INVALID_BOOKING_ITEMS",
+            service.getMyBooking(TOKEN, mismatchedItemAmount.getId(), mismatchedItemAmount.getCreatedAt()).paymentIneligibleCode()
+    );
+
+    Booking overlappingItems = existingBooking();
+    BookingItem first = overlappingItems.getItems().get(0);
+    BookingItem overlap = BookingItem.builder()
+            .bookingDate(date.toString())
+            .startAt(first.getStartAt().plusSeconds(1800))
+            .endAt(first.getEndAt().plusSeconds(1800))
+            .durationMinutes(60)
+            .unitPrice(BigDecimal.valueOf(150000))
+            .amount(BigDecimal.valueOf(150000))
+            .build();
+    overlappingItems.setItems(List.of(first, overlap));
+    overlappingItems.setTotalDurationMinutes(120);
+    when(mongoTemplate.findById(overlappingItems.getId(), Booking.class)).thenReturn(overlappingItems);
+    assertEquals(
+            "INVALID_BOOKING_ITEMS",
+            service.getMyBooking(TOKEN, overlappingItems.getId(), overlappingItems.getCreatedAt()).paymentIneligibleCode()
+    );
+
+    Booking mismatchedTotalAmount = existingBooking();
+    mismatchedTotalAmount.getPriceDetails().setOriginalAmount(BigDecimal.valueOf(200000));
+    mismatchedTotalAmount.getPriceDetails().setDepositRequired(BigDecimal.valueOf(40000));
+    mismatchedTotalAmount.getPriceDetails().setRemainingAmount(BigDecimal.valueOf(200000));
+    when(mongoTemplate.findById(mismatchedTotalAmount.getId(), Booking.class)).thenReturn(mismatchedTotalAmount);
+    assertEquals(
+            "INCONSISTENT_BOOKING_AMOUNT",
+            service.getMyBooking(TOKEN, mismatchedTotalAmount.getId(), mismatchedTotalAmount.getCreatedAt()).paymentIneligibleCode()
+    );
 }
 
 }

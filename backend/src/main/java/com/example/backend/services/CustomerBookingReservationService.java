@@ -30,10 +30,15 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.List;
@@ -638,7 +643,7 @@ public class CustomerBookingReservationService {
     }
 
     // Kiem tra dieu kien bat dau thanh toan lan dau theo du lieu booking va gio he thong
-    PaymentEligibility evaluatePaymentEligibility(
+    public PaymentEligibility evaluatePaymentEligibility(
             Booking booking,
             Instant now
     ) {
@@ -705,6 +710,9 @@ public class CustomerBookingReservationService {
             );
         }
 
+        BigDecimal itemsTotalAmount = BigDecimal.ZERO;
+        int itemsTotalDuration = 0;
+
         for (BookingItem item : items) {
             if (!isValidBookingItem(item)) {
                 return ineligible(
@@ -712,6 +720,23 @@ public class CustomerBookingReservationService {
                         "Danh sách khung giờ của đơn đặt sân không hợp lệ."
                 );
             }
+            itemsTotalAmount = itemsTotalAmount.add(item.getAmount());
+            itemsTotalDuration += item.getDurationMinutes();
+        }
+
+        if (hasOverlappingOrDuplicateItems(items)) {
+            return ineligible(
+                    "INVALID_BOOKING_ITEMS",
+                    "Danh sách khung giờ bị trùng lặp hoặc chồng lấn."
+            );
+        }
+
+        if (booking.getTotalDurationMinutes() == null
+                || booking.getTotalDurationMinutes() != itemsTotalDuration) {
+            return ineligible(
+                    "INVALID_BOOKING_ITEMS",
+                    "Tổng thời lượng đơn đặt sân không khớp với danh sách khung giờ."
+            );
         }
 
         for (BookingItem item : items) {
@@ -746,6 +771,13 @@ public class CustomerBookingReservationService {
             );
         }
 
+        if (itemsTotalAmount.compareTo(totalAmount) != 0) {
+            return ineligible(
+                    "INCONSISTENT_BOOKING_AMOUNT",
+                    "Tổng tiền đơn đặt sân không khớp với tổng giá các khung giờ."
+            );
+        }
+
         BigDecimal expectedDeposit = totalAmount
                 .multiply(DEPOSIT_RATE)
                 .setScale(0, RoundingMode.HALF_UP);
@@ -777,22 +809,61 @@ public class CustomerBookingReservationService {
     private boolean isValidBookingItem(BookingItem item) {
         if (item == null
                 || item.getBookingDate() == null
-                || item.getBookingDate().isBlank()
+                || !item.getBookingDate().matches("\\d{4}-\\d{2}-\\d{2}")
                 || item.getStartAt() == null
                 || item.getEndAt() == null
                 || !item.getStartAt().isBefore(item.getEndAt())) {
             return false;
         }
-        if (item.getDurationMinutes() != null && item.getDurationMinutes() <= 0) {
+
+        LocalDate bookingDate;
+        try {
+            bookingDate = LocalDate.parse(item.getBookingDate());
+        } catch (DateTimeParseException ex) {
             return false;
         }
-        if (item.getUnitPrice() != null && item.getUnitPrice().compareTo(BigDecimal.ZERO) <= 0) {
+
+        LocalDate slotDateInZone = item.getStartAt().atZone(ZONE).toLocalDate();
+        if (!bookingDate.equals(slotDateInZone)) {
             return false;
         }
-        if (item.getAmount() != null && item.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
+
+        if (item.getDurationMinutes() == null || item.getDurationMinutes() <= 0) {
             return false;
         }
+
+        Duration actualDuration = Duration.between(item.getStartAt(), item.getEndAt());
+        if (!Duration.ofMinutes(item.getDurationMinutes()).equals(actualDuration)) {
+            return false;
+        }
+
+        if (item.getUnitPrice() == null
+                || item.getUnitPrice().compareTo(BigDecimal.ZERO) <= 0
+                || item.getAmount() == null
+                || item.getAmount().compareTo(BigDecimal.ZERO) <= 0
+                || item.getAmount().compareTo(item.getUnitPrice()) != 0) {
+            return false;
+        }
+
         return true;
+    }
+
+    private boolean hasOverlappingOrDuplicateItems(List<BookingItem> items) {
+        if (items.size() <= 1) {
+            return false;
+        }
+        List<BookingItem> sorted = new ArrayList<>(items);
+        sorted.sort(Comparator.comparing(BookingItem::getStartAt)
+                .thenComparing(BookingItem::getEndAt));
+
+        for (int i = 1; i < sorted.size(); i++) {
+            BookingItem previous = sorted.get(i - 1);
+            BookingItem current = sorted.get(i);
+            if (current.getStartAt().isBefore(previous.getEndAt())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private PaymentEligibility ineligible(String code, String reason) {
