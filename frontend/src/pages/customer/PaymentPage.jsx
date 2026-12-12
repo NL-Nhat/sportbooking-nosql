@@ -436,7 +436,7 @@ export function PaymentPage() {
       clearPaymentAttempt(selectionScope);
       setAttemptRevision((prev) => prev + 1);
       showToast(
-        'Đã tạo yêu cầu thanh toán ở trạng thái chờ xử lý (PENDING). Chưa ghi nhận thu tiền thực tế.',
+        'Đã tạo yêu cầu thanh toán ở trạng thái chờ thanh toán (PENDING). Chưa ghi nhận thu tiền thực tế.',
         'info'
       );
       setRetry((previous) => previous + 1);
@@ -444,11 +444,13 @@ export function PaymentPage() {
       const code = err?.errorCode;
       const message = err?.message || 'Không thể tạo yêu cầu thanh toán.';
 
-      const isUncertainResult =
-        err?.status === 0 ||
-        code === 'NETWORK_ERROR' ||
-        code === 'PAYMENT_TRANSACTION_UNAVAILABLE' ||
-        (typeof err?.status === 'number' && err.status >= 500);
+      const isDeterministicClientRejection =
+        typeof err?.status === 'number' &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        code !== 'UNCERTAIN_PAYMENT_RESULT' &&
+        code !== 'INVALID_RESPONSE_FORMAT';
+      const isUncertainResult = !isDeterministicClientRejection;
 
       if (isUncertainResult) {
         const retryMsg =
@@ -501,7 +503,7 @@ export function PaymentPage() {
   if (submitting) {
     paymentButtonText = 'Đang tạo yêu cầu thanh toán...';
   } else if (hasPendingPayment) {
-    paymentButtonText = 'Đã có yêu cầu thanh toán đang chờ xử lý';
+    paymentButtonText = 'Đã có yêu cầu thanh toán đang chờ thanh toán';
   } else if (canStartPayment) {
     paymentButtonText = paymentOption === 'DEPOSIT_20_PERCENT'
       ? `Tạo yêu cầu thanh toán (Cọc ${formatCurrency(depositRequired)})`
@@ -529,6 +531,10 @@ export function PaymentPage() {
 
   const isConfirmedOrCompleted =
     booking.status === 'CONFIRMED' || booking.status === 'COMPLETED';
+  const targetPaymentId = pendingPayment?.paymentId || payments[0]?.paymentId || '';
+  const paymentResultUrl = `/payment-result/${encodeURIComponent(booking.bookingId)}${
+    targetPaymentId ? `?paymentId=${encodeURIComponent(targetPaymentId)}` : ''
+  }`;
 
   return (
     <div style={{ padding: '32px 0 64px' }}>
@@ -774,7 +780,7 @@ export function PaymentPage() {
               }}>
                 <Info size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
                 <div>
-                  <strong>Đơn đặt sân đã có yêu cầu thanh toán đang chờ xử lý (PENDING).</strong>
+                  <strong>Đơn đặt sân đã có yêu cầu thanh toán đang chờ thanh toán (PENDING).</strong>
                   <div style={{ marginTop: '4px', lineHeight: 1.5 }}>
                     Hệ thống hiện chưa tích hợp cổng thanh toán trực tuyến nên giao dịch chưa
                     được thu tiền thực tế. Bạn không thể tạo thêm yêu cầu mới khi yêu cầu này
@@ -817,7 +823,10 @@ export function PaymentPage() {
                         {payment.paymentId}
                       </strong>
                     </div>
-                    <StatusBadge status={payment.status} />
+                    <StatusBadge
+                      status={payment.status}
+                      customLabel={payment.status === 'PENDING' ? 'Chờ thanh toán' : undefined}
+                    />
                   </div>
 
                   <div style={{
@@ -1173,6 +1182,15 @@ export function PaymentPage() {
               <RefreshCw size={16} />
               Kiểm tra lại trạng thái đơn
             </button>
+
+            <Link
+              to={paymentResultUrl}
+              className="btn btn-outline-primary"
+              style={{ width: '100%' }}
+            >
+              <ReceiptText size={16} />
+              Xem trạng thái giao dịch
+            </Link>
 
             {!hasPendingPayment && (
               <button

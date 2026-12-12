@@ -1,6 +1,22 @@
-import { apiRequest } from './apiClient.js';
+import { apiRequest, ApiClientError } from './apiClient.js';
 
 const PREFIX = 'sb_customer_payment_attempt:';
+
+function isValidPaymentRecord(payment, expectedBookingId = null) {
+  if (!payment || typeof payment !== 'object') {
+    return false;
+  }
+  if (typeof payment.paymentId !== 'string' || payment.paymentId.trim() === '') {
+    return false;
+  }
+  if (typeof payment.status !== 'string' || payment.status.trim() === '') {
+    return false;
+  }
+  if (expectedBookingId && payment.bookingId !== expectedBookingId) {
+    return false;
+  }
+  return true;
+}
 
 export const readPaymentAttempt = (scope) => {
   if (!scope) return null;
@@ -39,8 +55,11 @@ export const customerPaymentService = {
     );
 
     const payment = response?.data;
-    if (!payment?.paymentId) {
-      throw new Error('Chưa xác nhận được kết quả tạo yêu cầu thanh toán.');
+    if (response?.success !== true || !isValidPaymentRecord(payment, bookingId)) {
+      throw new ApiClientError(
+        'Phản hồi tạo yêu cầu thanh toán từ máy chủ không hợp lệ hoặc chưa thể xác nhận kết quả.',
+        { status: 0, errorCode: 'UNCERTAIN_PAYMENT_RESULT' }
+      );
     }
 
     return payment;
@@ -52,11 +71,19 @@ export const customerPaymentService = {
       `/payments/${encodeURIComponent(paymentId)}`
     );
 
-    if (response?.data?.paymentId !== paymentId) {
-      throw new Error('Dữ liệu giao dịch thanh toán không hợp lệ.');
+    const payment = response?.data;
+    if (
+      response?.success !== true ||
+      !isValidPaymentRecord(payment) ||
+      payment.paymentId !== paymentId
+    ) {
+      throw new ApiClientError(
+        'Dữ liệu giao dịch thanh toán không hợp lệ.',
+        { status: 502, errorCode: 'INVALID_RESPONSE_FORMAT' }
+      );
     }
 
-    return response.data;
+    return payment;
   },
 
   // Lấy danh sách giao dịch thanh toán theo bookingId
@@ -65,6 +92,21 @@ export const customerPaymentService = {
       `/bookings/${encodeURIComponent(bookingId)}/payments`
     );
 
-    return Array.isArray(response?.data) ? response.data : [];
+    if (response?.success !== true || !Array.isArray(response?.data)) {
+      throw new ApiClientError(
+        'Dữ liệu danh sách giao dịch thanh toán không hợp lệ.',
+        { status: 502, errorCode: 'INVALID_RESPONSE_FORMAT' }
+      );
+    }
+
+    const allValid = response.data.every((item) => isValidPaymentRecord(item, bookingId));
+    if (!allValid) {
+      throw new ApiClientError(
+        'Dữ liệu giao dịch thanh toán trong danh sách không hợp lệ.',
+        { status: 502, errorCode: 'INVALID_RESPONSE_FORMAT' }
+      );
+    }
+
+    return response.data;
   }
 };
