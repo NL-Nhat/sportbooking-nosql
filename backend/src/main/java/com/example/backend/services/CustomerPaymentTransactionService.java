@@ -221,10 +221,20 @@ public class CustomerPaymentTransactionService {
                             effectiveNow
                     );
 
+                    Instant writeNow = fixedNow != null ? fixedNow : Instant.now();
+                    if (lockedBooking.getHoldExpiresAt() == null
+                            || !lockedBooking.getHoldExpiresAt().isAfter(writeNow)) {
+                        throw new AppException(
+                                HttpStatus.CONFLICT,
+                                "HOLD_EXPIRED",
+                                "Thời hạn giữ chỗ đã hết."
+                        );
+                    }
+
                     Payment paymentToSave = prepared.payment();
                     paymentToSave.setId(paymentId);
-                    paymentToSave.setCreatedAt(effectiveNow);
-                    paymentToSave.setUpdatedAt(effectiveNow);
+                    paymentToSave.setCreatedAt(writeNow);
+                    paymentToSave.setUpdatedAt(writeNow);
 
                     mongoTemplate.insert(paymentToSave);
 
@@ -417,6 +427,8 @@ public class CustomerPaymentTransactionService {
                         );
                     }
 
+                    validateBookingAmountMatchesPayment(payment, booking);
+
                     Instant effectiveNow = fixedNow != null ? fixedNow : Instant.now();
                     if (!isConfirmableBookingAndSlots(booking, effectiveNow)) {
                         return markLatePaymentRefundPending(
@@ -431,14 +443,39 @@ public class CustomerPaymentTransactionService {
                             payment,
                             booking,
                             confirmation,
-                            effectiveNow
+                            fixedNow
                     );
                 });
+            } catch (DuplicateKeyException ex) {
+                Payment byEvent = mongoTemplate.findOne(
+                        Query.query(Criteria.where("providerEventId")
+                                .is(confirmation.providerEventId())),
+                        Payment.class
+                );
+                if (byEvent != null) {
+                    return handleDuplicateProviderEvent(byEvent, confirmation);
+                }
+                throw new AppException(
+                        HttpStatus.CONFLICT,
+                        "DUPLICATE_TRANSACTION_CODE",
+                        "Mã giao dịch từ nhà cung cấp đã tồn tại trong hệ thống"
+                );
             } catch (RuntimeException ex) {
                 if (ex instanceof AppException) {
                     throw ex;
                 }
                 MongoException mongoError = findMongoException(ex);
+                if (mongoError != null && mongoError.hasErrorLabel("UnknownTransactionCommitResult")) {
+                    Payment committedByEvent = mongoTemplate.findOne(
+                            Query.query(Criteria.where("providerEventId")
+                                    .is(confirmation.providerEventId())),
+                            Payment.class
+                    );
+                    if (committedByEvent != null) {
+                        return handleDuplicateProviderEvent(committedByEvent, confirmation);
+                    }
+                    throw transactionUnavailable();
+                }
                 if (mongoError != null && mongoError.hasErrorLabel("TransientTransactionError")) {
                     if (attempt < MAX_TRANSACTION_ATTEMPTS) {
                         pauseBeforeRetry(attempt);
@@ -453,20 +490,66 @@ public class CustomerPaymentTransactionService {
         throw transactionUnavailable();
     }
 
+    private void validateBookingAmountMatchesPayment(Payment payment, Booking booking) {
+        String paymentType = payment.getPaymentType();
+        if (!"DEPOSIT".equals(paymentType) && !"FULL".equals(paymentType)) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "UNSUPPORTED_PAYMENT_TYPE",
+                    "Loại giao dịch không hỗ trợ xác nhận thanh toán lần đầu"
+            );
+        }
+
+        PriceDetails price = booking.getPriceDetails();
+        if (price == null || !"VND".equals(price.getCurrency())) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_AMOUNT_MISMATCH",
+                    "Đơn đặt sân không có thông tin giá VND hợp lệ"
+            );
+        }
+
+        BigDecimal expectedBookingAmount = "FULL".equals(paymentType)
+                ? price.getOriginalAmount()
+                : price.getDepositRequired();
+
+        if (expectedBookingAmount == null
+                || expectedBookingAmount.compareTo(BigDecimal.ZERO) <= 0
+                || payment.getAmount() == null
+                || payment.getAmount().compareTo(expectedBookingAmount) != 0) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_AMOUNT_MISMATCH",
+                    "Số tiền giao dịch không khớp với số tiền của đơn đặt sân"
+            );
+        }
+    }
+
     private InternalConfirmationResult handleDuplicateProviderEvent(
             Payment existingByEvent,
             TrustedPaymentConfirmation confirmation
     ) {
-        if (!Objects.equals(existingByEvent.getId(), confirmation.paymentId())) {
+        boolean matchesAllFields =
+                Objects.equals(existingByEvent.getId(), confirmation.paymentId())
+                && Objects.equals(existingByEvent.getProvider(), confirmation.provider())
+                && Objects.equals(existingByEvent.getTransactionCode(), confirmation.transactionCode())
+                && Objects.equals(existingByEvent.getProviderEventId(), confirmation.providerEventId())
+                && existingByEvent.getAmount() != null
+                && existingByEvent.getAmount().compareTo(confirmation.amount()) == 0
+                && Objects.equals(existingByEvent.getCurrency(), confirmation.currency());
+
+        boolean isConfirmed = "PAID".equals(existingByEvent.getStatus());
+        boolean isRefundPending = "REFUND_PENDING".equals(existingByEvent.getStatus());
+
+        if (!matchesAllFields || (!isConfirmed && !isRefundPending)) {
             throw new AppException(
                     HttpStatus.CONFLICT,
                     "DUPLICATE_PROVIDER_EVENT",
-                    "Mã sự kiện giao dịch từ nhà cung cấp đã được sử dụng cho giao dịch khác"
+                    "Thông tin sự kiện xác nhận giao dịch bị trùng lặp hoặc không khớp với giao dịch đã ghi nhận"
             );
         }
+
         Booking booking = mongoTemplate.findById(existingByEvent.getBookingId(), Booking.class);
-        boolean isConfirmed = "PAID".equals(existingByEvent.getStatus());
-        boolean isRefundPending = "REFUND_PENDING".equals(existingByEvent.getStatus());
         return new InternalConfirmationResult(
                 CustomerPaymentResponse.from(existingByEvent, booking),
                 isConfirmed,
@@ -517,7 +600,7 @@ public class CustomerPaymentTransactionService {
             Payment payment,
             Booking booking,
             TrustedPaymentConfirmation confirmation,
-            Instant now
+            Instant fixedNow
     ) {
         String paymentType = payment.getPaymentType();
         if (!"DEPOSIT".equals(paymentType) && !"FULL".equals(paymentType)) {
@@ -526,6 +609,22 @@ public class CustomerPaymentTransactionService {
                     "UNSUPPORTED_PAYMENT_TYPE",
                     "Loại giao dịch không hỗ trợ xác nhận thanh toán lần đầu"
             );
+        }
+
+        String expectedBookingOption = "FULL".equals(paymentType)
+                ? "FULL_PAYMENT"
+                : "DEPOSIT_20_PERCENT";
+        if (!Objects.equals(expectedBookingOption, booking.getPaymentOption())) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_OPTION_CONFIRMATION_BLOCKED",
+                    "Chưa thể xác nhận giao dịch khác với paymentOption ban đầu của đơn đặt sân vì Booking chưa có trường bất biến initialPaymentOption"
+            );
+        }
+
+        Instant writeNow = fixedNow != null ? fixedNow : Instant.now();
+        if (booking.getHoldExpiresAt() == null || !booking.getHoldExpiresAt().isAfter(writeNow)) {
+            return markLatePaymentRefundPending(payment, booking, confirmation, writeNow);
         }
 
         PriceDetails price = booking.getPriceDetails();
@@ -543,7 +642,7 @@ public class CustomerPaymentTransactionService {
                         .set("provider", confirmation.provider())
                         .set("transactionCode", confirmation.transactionCode())
                         .set("providerEventId", confirmation.providerEventId())
-                        .set("updatedAt", now),
+                        .set("updatedAt", writeNow),
                 FindAndModifyOptions.options().returnNew(true),
                 Payment.class
         );
@@ -560,7 +659,7 @@ public class CustomerPaymentTransactionService {
                         Criteria.where("_id").is(booking.getId())
                                 .and("status").is("PENDING_PAYMENT")
                                 .and("paymentStatus").is("UNPAID")
-                                .and("holdExpiresAt").gt(now)
+                                .and("holdExpiresAt").gt(writeNow)
                 ),
                 new Update()
                         .set("status", "CONFIRMED")
@@ -568,7 +667,7 @@ public class CustomerPaymentTransactionService {
                         .set("priceDetails.paidAmount", paidAmount)
                         .set("priceDetails.remainingAmount", remainingAmount)
                         .set("holdExpiresAt", null)
-                        .set("updatedAt", now),
+                        .set("updatedAt", writeNow),
                 FindAndModifyOptions.options().returnNew(true),
                 Booking.class
         );
@@ -584,12 +683,12 @@ public class CustomerPaymentTransactionService {
                 Query.query(
                         Criteria.where("bookingId").is(booking.getId())
                                 .and("status").is("HOLD")
-                                .and("expiresAt").ne(null).gt(now)
+                                .and("expiresAt").ne(null).gt(writeNow)
                 ),
                 new Update()
                         .set("status", "BOOKED")
                         .set("expiresAt", null)
-                        .set("updatedAt", now),
+                        .set("updatedAt", writeNow),
                 BookingSlot.class
         );
 

@@ -578,6 +578,22 @@ class CustomerPaymentTransactionIntegrationTest {
         );
         assertTrue(dupResult.duplicateEvent());
 
+        // Gui lap cung providerEventId nhung sai transactionCode -> 409 DUPLICATE_PROVIDER_EVENT
+        assertEquals(HttpStatus.CONFLICT, assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.confirmVerifiedPayment(
+                        new TrustedPaymentConfirmation(
+                                created.payment().paymentId(),
+                                "TRUSTED_PROVIDER",
+                                "TXN-IT-08A-TAMPERED",
+                                "EVT-IT-08A",
+                                BigDecimal.valueOf(200000),
+                                "VND",
+                                paidAt
+                        )
+                )
+        ).getStatus());
+
         // Bao toan replay createBooking ban dau sau khi da thanh toan
         CreationResult replayedBooking = createDefaultBooking("bk-it-08a");
         assertTrue(replayedBooking.replayed());
@@ -629,6 +645,229 @@ class CustomerPaymentTransactionIntegrationTest {
 
         List<BookingSlot> slots = bookingSlotRepository.findByBookingId(bookingId);
         assertTrue(slots.stream().allMatch(s -> "HOLD".equals(s.getStatus())));
+    }
+
+    // IT10: Xac nhan FULL_PAYMENT thanh cong khi don tao bang FULL_PAYMENT; bi chan khi don tao bang DEPOSIT_20_PERCENT
+    @Test
+    void testFullPaymentConfirmationAndInitialPaymentOptionBlocker() {
+        // Case A: Booking tao voi FULL_PAYMENT -> xac nhan FULL thanh cong
+        CreationResult fullCreatedBooking = reservationService.createBooking(
+                CUSTOMER_TOKEN,
+                "bk-it-10-full",
+                new CreateCustomerBookingRequest(
+                        COURT_ID,
+                        List.of(new BookingItemRequest(date.toString(), dateTime("10:00"), dateTime("11:00"))),
+                        "FULL_PAYMENT",
+                        "Full payment flow"
+                )
+        );
+        String fullBookingId = fullCreatedBooking.booking().bookingId();
+        var fullPayment = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                fullBookingId,
+                "pay-it-10-full",
+                new CreateCustomerPaymentRequest("FULL_PAYMENT")
+        );
+
+        var confirmedFull = paymentTransactionService.confirmVerifiedPayment(
+                new TrustedPaymentConfirmation(
+                        fullPayment.payment().paymentId(),
+                        "TRUSTED_PROVIDER",
+                        "TXN-IT-10-FULL",
+                        "EVT-IT-10-FULL",
+                        BigDecimal.valueOf(500000),
+                        "VND",
+                        Instant.now()
+                )
+        );
+        assertTrue(confirmedFull.confirmed());
+        Booking savedFullBooking = bookingRepository.findById(fullBookingId).orElseThrow();
+        assertEquals("CONFIRMED", savedFullBooking.getStatus());
+        assertEquals("PAID", savedFullBooking.getPaymentStatus());
+        assertEquals("FULL_PAYMENT", savedFullBooking.getPaymentOption());
+        assertEquals(0, BigDecimal.valueOf(500000).compareTo(savedFullBooking.getPriceDetails().getPaidAmount()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(savedFullBooking.getPriceDetails().getRemainingAmount()));
+
+        // Replay createBooking van hoat dong
+        CreationResult replayFullBooking = reservationService.createBooking(
+                CUSTOMER_TOKEN,
+                "bk-it-10-full",
+                new CreateCustomerBookingRequest(
+                        COURT_ID,
+                        List.of(new BookingItemRequest(date.toString(), dateTime("10:00"), dateTime("11:00"))),
+                        "FULL_PAYMENT",
+                        "Full payment flow"
+                )
+        );
+        assertTrue(replayFullBooking.replayed());
+
+        // Case B: Booking tao voi DEPOSIT_20_PERCENT nhung tao Payment FULL -> chan xac nhan de bao toan idempotency
+        String depositBookingId = createDefaultBooking("bk-it-10-dep").booking().bookingId();
+        var mismatchPayment = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                depositBookingId,
+                "pay-it-10-mismatch",
+                new CreateCustomerPaymentRequest("FULL_PAYMENT")
+        );
+
+        AppException blockedEx = assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.confirmVerifiedPayment(
+                        new TrustedPaymentConfirmation(
+                                mismatchPayment.payment().paymentId(),
+                                "TRUSTED_PROVIDER",
+                                "TXN-IT-10-BLK",
+                                "EVT-IT-10-BLK",
+                                BigDecimal.valueOf(1000000),
+                                "VND",
+                                Instant.now()
+                        )
+                )
+        );
+        assertEquals(HttpStatus.CONFLICT, blockedEx.getStatus());
+        assertEquals("PAYMENT_OPTION_CONFIRMATION_BLOCKED", blockedEx.getErrorCode());
+
+        // Khong lam hong du lieu booking/payment/slots
+        Booking unchangedBooking = bookingRepository.findById(depositBookingId).orElseThrow();
+        assertEquals("PENDING_PAYMENT", unchangedBooking.getStatus());
+        assertEquals("UNPAID", unchangedBooking.getPaymentStatus());
+        assertEquals("DEPOSIT_20_PERCENT", unchangedBooking.getPaymentOption());
+        assertEquals("PENDING", paymentRepository.findById(mismatchPayment.payment().paymentId()).orElseThrow().getStatus());
+    }
+
+    // IT11: Rollback da collection (payments, bookings, booking_slots) khi confirmVerifiedPayment that bai giua chung
+    @Test
+    void testRollbackAcrossAllThreeCollectionsDuringConfirmation() {
+        String bookingId = createDefaultBooking("bk-it-11").booking().bookingId();
+        var created = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                bookingId,
+                "pay-it-11",
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+        );
+        String paymentId = created.payment().paymentId();
+
+        List<BookingSlot> originalSlots = bookingSlotRepository.findByBookingId(bookingId);
+        // Tha 1 slot trong DB de updateMulti chi cap nhat duoc 1/2 slot, kich hoat rollback sau khi da ghi Payment & Booking
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(originalSlots.get(1).getId())),
+                new Update().set("status", "RELEASED"),
+                BookingSlot.class
+        );
+
+        // Dung stub BookingSlotRepository tra ve danh sach slot goc cho buoc kiem tra so bo nham test rollback that o buoc ghi
+        BookingSlotRepository stubSlotRepo = mock(BookingSlotRepository.class);
+        when(stubSlotRepo.findByBookingId(bookingId)).thenReturn(originalSlots);
+
+        CustomerPaymentTransactionService txServiceWithSpy = new CustomerPaymentTransactionService(
+                mock(AuthHelper.class),
+                mock(CustomerPaymentService.class),
+                reservationService,
+                bookingRepository,
+                stubSlotRepo,
+                paymentRepository,
+                mongoTemplate.getMongoDatabaseFactory(),
+                mongoTemplate
+        );
+
+        AppException ex = assertThrows(
+                AppException.class,
+                () -> txServiceWithSpy.confirmVerifiedPayment(
+                        new TrustedPaymentConfirmation(
+                                paymentId,
+                                "TRUSTED_PROVIDER",
+                                "TXN-IT-11",
+                                "EVT-IT-11",
+                                BigDecimal.valueOf(200000),
+                                "VND",
+                                Instant.now()
+                        )
+                )
+        );
+        assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+        assertEquals("BOOKING_SLOTS_NOT_AVAILABLE", ex.getErrorCode());
+
+        // Kiem tra ca 3 collection deu duoc rollback nguyen ven
+        Payment paymentAfter = paymentRepository.findById(paymentId).orElseThrow();
+        assertEquals("PENDING", paymentAfter.getStatus());
+        assertNull(paymentAfter.getPaidAt());
+        assertNull(paymentAfter.getProviderEventId());
+
+        Booking bookingAfter = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals("PENDING_PAYMENT", bookingAfter.getStatus());
+        assertEquals("UNPAID", bookingAfter.getPaymentStatus());
+        assertEquals(0, BigDecimal.ZERO.compareTo(bookingAfter.getPriceDetails().getPaidAmount()));
+        assertNotNull(bookingAfter.getHoldExpiresAt());
+
+        List<BookingSlot> slotsAfter = bookingSlotRepository.findByBookingId(bookingId);
+        assertEquals("HOLD", slotsAfter.stream().filter(s -> s.getId().equals(originalSlots.get(0).getId())).findFirst().orElseThrow().getStatus());
+        assertEquals("RELEASED", slotsAfter.stream().filter(s -> s.getId().equals(originalSlots.get(1).getId())).findFirst().orElseThrow().getStatus());
+    }
+
+    // IT12: Kiem tra doi chieu amount giua Payment va Booking va chan sai amount/currency khi xac nhan
+    @Test
+    void testConfirmRejectsAmountMismatchAgainstBookingOrConfirmation() {
+        String bookingId = createDefaultBooking("bk-it-12").booking().bookingId();
+        var created = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                bookingId,
+                "pay-it-12",
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+        );
+        String paymentId = created.payment().paymentId();
+
+        // Sai amount tu su kien xac nhan
+        assertEquals("PAYMENT_AMOUNT_MISMATCH", assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.confirmVerifiedPayment(
+                        new TrustedPaymentConfirmation(
+                                paymentId,
+                                "TRUSTED_PROVIDER",
+                                "TXN-IT-12A",
+                                "EVT-IT-12A",
+                                BigDecimal.valueOf(199000),
+                                "VND",
+                                Instant.now()
+                        )
+                )
+        ).getErrorCode());
+
+        // Sai currency
+        assertEquals("INVALID_PAYMENT_CONFIRMATION", assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.confirmVerifiedPayment(
+                        new TrustedPaymentConfirmation(
+                                paymentId,
+                                "TRUSTED_PROVIDER",
+                                "TXN-IT-12B",
+                                "EVT-IT-12B",
+                                BigDecimal.valueOf(200000),
+                                "USD",
+                                Instant.now()
+                        )
+                )
+        ).getErrorCode());
+
+        // Lam lech amount cua Payment trong DB so voi depositRequired cua Booking -> bi chan
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(paymentId)),
+                new Update().set("amount", BigDecimal.valueOf(250000)),
+                Payment.class
+        );
+        assertEquals("PAYMENT_AMOUNT_MISMATCH", assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.confirmVerifiedPayment(
+                        new TrustedPaymentConfirmation(
+                                paymentId,
+                                "TRUSTED_PROVIDER",
+                                "TXN-IT-12C",
+                                "EVT-IT-12C",
+                                BigDecimal.valueOf(250000),
+                                "VND",
+                                Instant.now()
+                        )
+                )
+        ).getErrorCode());
     }
 
     private List<Object> runConcurrently(Callable<?> task1, Callable<?> task2) throws Exception {

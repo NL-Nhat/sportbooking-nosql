@@ -14,7 +14,9 @@ import com.example.backend.repositories.BookingSlotRepository;
 import com.example.backend.repositories.PaymentRepository;
 import com.example.backend.security.AuthHelper;
 import com.example.backend.services.CustomerPaymentTransactionService.CreationResult;
+import com.example.backend.services.CustomerPaymentTransactionService.InternalConfirmationResult;
 import com.example.backend.services.CustomerPaymentTransactionService.TrustedPaymentConfirmation;
+import com.mongodb.MongoException;
 import com.mongodb.client.ListIndexesIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
@@ -22,8 +24,11 @@ import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
 
 import java.math.BigDecimal;
@@ -407,5 +412,159 @@ class CustomerPaymentTransactionServiceTest {
         );
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, missingIndexes.getStatus());
         assertEquals("PAYMENT_INDEX_NOT_AVAILABLE", missingIndexes.getErrorCode());
+    }
+
+    // UT08: Replay su kien xac nhan phai khop day du paymentId, provider, transactionCode, providerEventId, amount, currency
+    @Test
+    @SuppressWarnings("unchecked")
+    void testReplayConfirmationValidatesAllSixFields() {
+        String paymentId = new ObjectId().toHexString();
+        stubValidConfirmationEnvironment();
+
+        Payment existingPaid = Payment.builder()
+                .id(paymentId)
+                .bookingId(BOOKING_ID)
+                .customerId(CUSTOMER_ID)
+                .paymentType("DEPOSIT")
+                .amount(BigDecimal.valueOf(200000))
+                .currency("VND")
+                .provider("TRUSTED_GATEWAY")
+                .transactionCode("TXN-001")
+                .providerEventId("EVT-001")
+                .status("PAID")
+                .paidAt(now)
+                .createdAt(now)
+                .updatedAt(now)
+                .build();
+
+        when(mongoTemplate.findOne(
+                Query.query(Criteria.where("providerEventId").is("EVT-001")),
+                Payment.class
+        )).thenReturn(existingPaid);
+        when(mongoTemplate.findById(BOOKING_ID, Booking.class)).thenReturn(validBooking());
+
+        InternalConfirmationResult replayOk = service.confirmVerifiedPayment(new TrustedPaymentConfirmation(
+                paymentId,
+                "TRUSTED_GATEWAY",
+                "TXN-001",
+                "EVT-001",
+                BigDecimal.valueOf(200000),
+                "VND",
+                now
+        ));
+        assertTrue(replayOk.duplicateEvent());
+        assertTrue(replayOk.confirmed());
+
+        // Sai provider / transactionCode / amount / paymentId -> 409 DUPLICATE_PROVIDER_EVENT
+        List<TrustedPaymentConfirmation> mismatchedCases = List.of(
+                new TrustedPaymentConfirmation(new ObjectId().toHexString(), "TRUSTED_GATEWAY", "TXN-001", "EVT-001", BigDecimal.valueOf(200000), "VND", now),
+                new TrustedPaymentConfirmation(paymentId, "OTHER_PROVIDER", "TXN-001", "EVT-001", BigDecimal.valueOf(200000), "VND", now),
+                new TrustedPaymentConfirmation(paymentId, "TRUSTED_GATEWAY", "TXN-OTHER", "EVT-001", BigDecimal.valueOf(200000), "VND", now),
+                new TrustedPaymentConfirmation(paymentId, "TRUSTED_GATEWAY", "TXN-001", "EVT-001", BigDecimal.valueOf(999999), "VND", now)
+        );
+        for (TrustedPaymentConfirmation mismatch : mismatchedCases) {
+            AppException ex = assertThrows(AppException.class, () -> service.confirmVerifiedPayment(mismatch));
+            assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+            assertEquals("DUPLICATE_PROVIDER_EVENT", ex.getErrorCode());
+        }
+    }
+
+    // UT09: Xu ly an toan DuplicateKeyException va UnknownTransactionCommitResult trong xac nhan
+    @Test
+    @SuppressWarnings("unchecked")
+    void testConfirmHandlesDuplicateKeyAndUnknownTransactionCommitResult() {
+        String paymentId = new ObjectId().toHexString();
+        stubValidConfirmationEnvironment();
+        TrustedPaymentConfirmation confirmation = new TrustedPaymentConfirmation(
+                paymentId,
+                "TRUSTED_GATEWAY",
+                "TXN-DUP",
+                "EVT-UNKNOWN",
+                BigDecimal.valueOf(200000),
+                "VND",
+                now
+        );
+
+        when(mongoTemplate.findOne(
+                Query.query(Criteria.where("providerEventId").is("EVT-UNKNOWN")),
+                Payment.class
+        )).thenReturn(null).thenReturn(null);
+
+        // UnknownTransactionCommitResult khi chua thay du lieu -> 503 PAYMENT_TRANSACTION_UNAVAILABLE
+        MongoException unknownCommit = new MongoException("commit uncertain");
+        unknownCommit.addLabel("UnknownTransactionCommitResult");
+        when(mongoDatabaseFactory.getSession(any())).thenThrow(unknownCommit);
+
+        AppException unavailable = assertThrows(
+                AppException.class,
+                () -> service.confirmVerifiedPayment(confirmation)
+        );
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, unavailable.getStatus());
+        assertEquals("PAYMENT_TRANSACTION_UNAVAILABLE", unavailable.getErrorCode());
+
+        // UnknownTransactionCommitResult nhung da commit trong DB -> replay an toan
+        Payment committed = Payment.builder()
+                .id(paymentId)
+                .bookingId(BOOKING_ID)
+                .customerId(CUSTOMER_ID)
+                .paymentType("DEPOSIT")
+                .amount(BigDecimal.valueOf(200000))
+                .currency("VND")
+                .provider("TRUSTED_GATEWAY")
+                .transactionCode("TXN-DUP")
+                .providerEventId("EVT-UNKNOWN")
+                .status("PAID")
+                .paidAt(now)
+                .build();
+        when(mongoTemplate.findOne(
+                Query.query(Criteria.where("providerEventId").is("EVT-UNKNOWN")),
+                Payment.class
+        )).thenReturn(null).thenReturn(committed);
+        when(mongoTemplate.findById(BOOKING_ID, Booking.class)).thenReturn(validBooking());
+
+        InternalConfirmationResult recovered = service.confirmVerifiedPayment(confirmation);
+        assertTrue(recovered.duplicateEvent());
+        assertTrue(recovered.confirmed());
+
+        // DuplicateKeyException do trung transactionCode -> 409 DUPLICATE_TRANSACTION_CODE
+        reset(mongoDatabaseFactory);
+        when(mongoTemplate.findOne(
+                Query.query(Criteria.where("providerEventId").is("EVT-UNKNOWN")),
+                Payment.class
+        )).thenReturn(null).thenReturn(null);
+        when(mongoDatabaseFactory.getSession(any())).thenThrow(new DuplicateKeyException("dup txnCode"));
+
+        AppException dupTxn = assertThrows(
+                AppException.class,
+                () -> service.confirmVerifiedPayment(confirmation)
+        );
+        assertEquals(HttpStatus.CONFLICT, dupTxn.getStatus());
+        assertEquals("DUPLICATE_TRANSACTION_CODE", dupTxn.getErrorCode());
+    }
+
+    @SuppressWarnings("unchecked")
+    private void stubValidConfirmationEnvironment() {
+        when(mongoTemplate.executeCommand(new Document("hello", 1)))
+                .thenReturn(new Document("setName", "rs0"));
+
+        MongoCollection<Document> collection = mock(MongoCollection.class);
+        ListIndexesIterable<Document> indexes = mock(ListIndexesIterable.class);
+
+        Document txnIdx = new Document("unique", true)
+                .append("key", new Document("transactionCode", 1))
+                .append("partialFilterExpression", new Document("transactionCode", new Document("$type", "string")));
+        Document evtIdx = new Document("unique", true)
+                .append("key", new Document("providerEventId", 1))
+                .append("partialFilterExpression", new Document("providerEventId", new Document("$type", "string")));
+
+        when(mongoTemplate.getCollection("payments")).thenReturn(collection);
+        when(collection.listIndexes()).thenReturn(indexes);
+        when(indexes.iterator()).thenAnswer(invocation -> {
+            MongoCursor<Document> cursor = mock(MongoCursor.class);
+            java.util.Iterator<Document> it = List.of(txnIdx, evtIdx).iterator();
+            when(cursor.hasNext()).thenAnswer(i -> it.hasNext());
+            when(cursor.next()).thenAnswer(i -> it.next());
+            return cursor;
+        });
     }
 }
