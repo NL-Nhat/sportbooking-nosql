@@ -1,0 +1,670 @@
+package com.example.backend.services;
+
+import com.example.backend.dtos.booking.CreateCustomerBookingRequest;
+import com.example.backend.dtos.booking.CreateCustomerBookingRequest.BookingItemRequest;
+import com.example.backend.dtos.payment.CreateCustomerPaymentRequest;
+import com.example.backend.exceptions.AppException;
+import com.example.backend.models.Booking;
+import com.example.backend.models.BookingSlot;
+import com.example.backend.models.Court;
+import com.example.backend.models.Payment;
+import com.example.backend.models.User;
+import com.example.backend.repositories.BookingRepository;
+import com.example.backend.repositories.BookingSlotRepository;
+import com.example.backend.repositories.CourtRepository;
+import com.example.backend.repositories.PaymentRepository;
+import com.example.backend.security.AuthHelper;
+import com.example.backend.services.CustomerBookingReservationService.CreationResult;
+import com.example.backend.services.CustomerPaymentTransactionService.TrustedPaymentConfirmation;
+import com.example.backend.services.PublicCourtAvailabilityService.AvailabilitySlotView;
+import com.example.backend.services.PublicCourtAvailabilityService.AvailabilityView;
+import com.mongodb.client.MongoClient;
+import com.mongodb.client.MongoClients;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.Indexes;
+import org.bson.Document;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.SimpleMongoClientDatabaseFactory;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.data.mongodb.repository.support.MongoRepositoryFactory;
+import org.springframework.http.HttpStatus;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@EnabledIfEnvironmentVariable(
+        named = "RUN_PAYMENT_INTEGRATION_TESTS",
+        matches = "true"
+)
+class CustomerPaymentTransactionIntegrationTest {
+
+    private MongoClient mongoClient;
+    private MongoTemplate mongoTemplate;
+    private String databaseName;
+
+    private CustomerBookingReservationService reservationService;
+    private CustomerPaymentTransactionService paymentTransactionService;
+    private BookingRepository bookingRepository;
+    private BookingSlotRepository bookingSlotRepository;
+    private PaymentRepository paymentRepository;
+
+    private static final String CUSTOMER_TOKEN = "Bearer customer-it-token";
+    private static final String OTHER_TOKEN = "Bearer other-it-token";
+    private static final String OWNER_TOKEN = "Bearer owner-it-token";
+
+    private static final String CUSTOMER_ID = "690200000000000000000001";
+    private static final String OTHER_CUSTOMER_ID = "690200000000000000000099";
+    private static final String OWNER_ID = "690200000000000000000088";
+    private static final String COURT_ID = "690200000000000000000002";
+    private static final String FACILITY_ID = "690200000000000000000003";
+    private static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    private LocalDate date;
+
+    @BeforeEach
+    void setUp() {
+        databaseName = "sportbooking_it_payment_"
+                + UUID.randomUUID().toString().replace("-", "");
+
+        mongoClient = MongoClients.create(
+                "mongodb://localhost:27017/?replicaSet=rs0&serverSelectionTimeoutMS=5000"
+        );
+
+        var factory = new SimpleMongoClientDatabaseFactory(mongoClient, databaseName);
+        mongoTemplate = new MongoTemplate(factory);
+
+        mongoTemplate.createCollection(Booking.class);
+        mongoTemplate.createCollection(BookingSlot.class);
+        mongoTemplate.createCollection(Payment.class);
+
+        // Unique partial index cho booking_slots theo HuongdantaoDB.md
+        mongoTemplate.getCollection("booking_slots").createIndex(
+                Indexes.ascending("courtId", "slotDate", "startAt"),
+                new IndexOptions()
+                        .unique(true)
+                        .partialFilterExpression(Filters.in("status", "HOLD", "BOOKED"))
+        );
+
+        // Unique partial index cho payments theo HuongdantaoDB.md
+        mongoTemplate.getCollection("payments").createIndex(
+                Indexes.ascending("transactionCode"),
+                new IndexOptions()
+                        .unique(true)
+                        .partialFilterExpression(
+                                Filters.eq("transactionCode", new Document("$type", "string"))
+                        )
+        );
+        mongoTemplate.getCollection("payments").createIndex(
+                Indexes.ascending("providerEventId"),
+                new IndexOptions()
+                        .unique(true)
+                        .partialFilterExpression(
+                                Filters.eq("providerEventId", new Document("$type", "string"))
+                        )
+        );
+
+        date = LocalDate.now(ZONE).plusDays(3);
+
+        AuthHelper authHelper = mock(AuthHelper.class);
+        when(authHelper.authenticateCustomer(CUSTOMER_TOKEN)).thenReturn(
+                User.builder().id(CUSTOMER_ID).status("ACTIVE").roles(List.of("CUSTOMER")).build()
+        );
+        when(authHelper.authenticateCustomer(OTHER_TOKEN)).thenReturn(
+                User.builder().id(OTHER_CUSTOMER_ID).status("ACTIVE").roles(List.of("CUSTOMER")).build()
+        );
+        when(authHelper.authenticateCustomer(OWNER_TOKEN)).thenReturn(
+                User.builder().id(OWNER_ID).status("ACTIVE").roles(List.of("OWNER")).build()
+        );
+
+        CourtRepository courtRepository = mock(CourtRepository.class);
+        when(courtRepository.findById(COURT_ID)).thenReturn(Optional.of(
+                Court.builder()
+                        .id(COURT_ID)
+                        .facilityId(FACILITY_ID)
+                        .name("San kiem thu thanh toan")
+                        .status("AVAILABLE")
+                        .build()
+        ));
+
+        PublicCourtAvailabilityService availabilityService = mock(PublicCourtAvailabilityService.class);
+        when(availabilityService.getAvailability(COURT_ID, date.toString())).thenReturn(
+                new AvailabilityView(
+                        COURT_ID,
+                        date.toString(),
+                        ZONE.getId(),
+                        List.of(
+                                slot("08:00", "09:00", 400000),
+                                slot("09:00", "10:00", 600000),
+                                slot("10:00", "11:00", 500000)
+                        )
+                )
+        );
+
+        CustomerBookingService bookingService = new CustomerBookingService(
+                authHelper,
+                courtRepository,
+                availabilityService
+        );
+
+        reservationService = new CustomerBookingReservationService(
+                authHelper,
+                bookingService,
+                factory,
+                mongoTemplate
+        );
+
+        MongoRepositoryFactory repositoryFactory = new MongoRepositoryFactory(mongoTemplate);
+        bookingRepository = repositoryFactory.getRepository(BookingRepository.class);
+        bookingSlotRepository = repositoryFactory.getRepository(BookingSlotRepository.class);
+        paymentRepository = repositoryFactory.getRepository(PaymentRepository.class);
+
+        CustomerPaymentService customerPaymentService = new CustomerPaymentService(
+                authHelper,
+                bookingRepository,
+                bookingSlotRepository,
+                paymentRepository,
+                reservationService
+        );
+
+        paymentTransactionService = new CustomerPaymentTransactionService(
+                authHelper,
+                customerPaymentService,
+                reservationService,
+                bookingRepository,
+                bookingSlotRepository,
+                paymentRepository,
+                factory,
+                mongoTemplate
+        );
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (mongoClient != null) {
+            try {
+                if (databaseName != null
+                        && databaseName.matches("sportbooking_it_payment_[0-9a-f]{32}")) {
+                    mongoClient.getDatabase(databaseName).drop();
+                }
+            } finally {
+                mongoClient.close();
+            }
+        }
+    }
+
+    private String dateTime(String time) {
+        return date + "T" + time + ":00+07:00";
+    }
+
+    private AvailabilitySlotView slot(String start, String end, long price) {
+        return new AvailabilitySlotView(
+                date + "_" + start,
+                start,
+                end,
+                dateTime(start),
+                dateTime(end),
+                start + " - " + end,
+                BigDecimal.valueOf(price),
+                "VND",
+                "AVAILABLE",
+                "AVAILABLE",
+                null
+        );
+    }
+
+    private CreationResult createDefaultBooking(String bookingKey) {
+        CreateCustomerBookingRequest bookingRequest = new CreateCustomerBookingRequest(
+                COURT_ID,
+                List.of(
+                        new BookingItemRequest(date.toString(), dateTime("08:00"), dateTime("09:00")),
+                        new BookingItemRequest(date.toString(), dateTime("09:00"), dateTime("10:00"))
+                ),
+                null,
+                "Payment integration test"
+        );
+        return reservationService.createBooking(CUSTOMER_TOKEN, bookingKey, bookingRequest);
+    }
+
+    // IT01: Tao Payment PENDING dat coc 20%, khong thay doi trang thai Booking/BookingSlot
+    @Test
+    void testCreateDepositPaymentPendingDoesNotMutateBookingOrSlots() {
+        String bookingId = createDefaultBooking("bk-it-01").booking().bookingId();
+
+        var result = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                bookingId,
+                "pay-it-01",
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+        );
+
+        assertFalse(result.replayed());
+        assertEquals("PENDING", result.payment().status());
+        assertEquals("DEPOSIT", result.payment().paymentType());
+        assertEquals("DEPOSIT_20_PERCENT", result.payment().paymentOption());
+        assertEquals(0, BigDecimal.valueOf(200000).compareTo(result.payment().amount()));
+        assertEquals(0, BigDecimal.valueOf(800000).compareTo(result.payment().projectedRemainingAmount()));
+        assertNull(result.payment().paidAt());
+        assertNull(result.payment().transactionCode());
+
+        Booking savedBooking = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals("PENDING_PAYMENT", savedBooking.getStatus());
+        assertEquals("UNPAID", savedBooking.getPaymentStatus());
+        assertEquals(0, BigDecimal.ZERO.compareTo(savedBooking.getPriceDetails().getPaidAmount()));
+        assertEquals(0, BigDecimal.valueOf(1000000).compareTo(savedBooking.getPriceDetails().getRemainingAmount()));
+        assertNotNull(savedBooking.getHoldExpiresAt());
+
+        List<BookingSlot> slots = bookingSlotRepository.findByBookingId(bookingId);
+        assertEquals(2, slots.size());
+        assertTrue(slots.stream().allMatch(s -> "HOLD".equals(s.getStatus())));
+    }
+
+    // IT02: Tao Payment PENDING thanh toan 100%, giu nguyen booking.paymentOption va replay Idempotency-Key
+    @Test
+    void testCreateFullPaymentAndIdempotencyReplayAndConflict() {
+        String bookingId = createDefaultBooking("bk-it-02").booking().bookingId();
+
+        var first = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                bookingId,
+                "pay-it-02",
+                new CreateCustomerPaymentRequest("FULL_PAYMENT")
+        );
+        assertFalse(first.replayed());
+        assertEquals("FULL", first.payment().paymentType());
+        assertEquals(0, BigDecimal.valueOf(1000000).compareTo(first.payment().amount()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(first.payment().projectedRemainingAmount()));
+
+        Booking savedBooking = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals("DEPOSIT_20_PERCENT", savedBooking.getPaymentOption());
+
+        // Replay cung key + cung option -> HTTP 200 (replayed = true), van chi co 1 payment
+        var replay = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                bookingId,
+                "pay-it-02",
+                new CreateCustomerPaymentRequest("FULL_PAYMENT")
+        );
+        assertTrue(replay.replayed());
+        assertEquals(first.payment().paymentId(), replay.payment().paymentId());
+        assertEquals(1, paymentRepository.findByBookingIdOrderByCreatedAtDesc(bookingId).size());
+
+        // Cung key nhung khac option -> 409 IDEMPOTENCY_KEY_CONFLICT
+        AppException conflict = assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.createPayment(
+                        CUSTOMER_TOKEN,
+                        bookingId,
+                        "pay-it-02",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                )
+        );
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
+        assertEquals("IDEMPOTENCY_KEY_CONFLICT", conflict.getErrorCode());
+        assertEquals(1, paymentRepository.findByBookingIdOrderByCreatedAtDesc(bookingId).size());
+    }
+
+    // IT03: Hai request dong thoi CUNG Idempotency-Key -> chi tao 1 Payment
+    @Test
+    void testConcurrentSameIdempotencyKeyCreatesOnlyOnePayment() throws Exception {
+        String bookingId = createDefaultBooking("bk-it-03").booking().bookingId();
+        List<Object> results = runConcurrently(
+                () -> paymentTransactionService.createPayment(
+                        CUSTOMER_TOKEN,
+                        bookingId,
+                        "same-concurrent-key",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                ),
+                () -> paymentTransactionService.createPayment(
+                        CUSTOMER_TOKEN,
+                        bookingId,
+                        "same-concurrent-key",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                )
+        );
+
+        long successCount = results.stream()
+                .filter(CustomerPaymentTransactionService.CreationResult.class::isInstance)
+                .count();
+        assertEquals(2, successCount);
+
+        List<Payment> payments = paymentRepository.findByBookingIdOrderByCreatedAtDesc(bookingId);
+        assertEquals(1, payments.size());
+    }
+
+    // IT04: Hai request dong thoi KHAC Idempotency-Key va KHAC paymentOption -> chi 1 thanh cong, 1 conflict
+    @Test
+    void testConcurrentDifferentKeysAndDifferentOptionsAllowsOnlyOne() throws Exception {
+        String bookingId = createDefaultBooking("bk-it-04").booking().bookingId();
+        List<Object> results = runConcurrently(
+                () -> paymentTransactionService.createPayment(
+                        CUSTOMER_TOKEN,
+                        bookingId,
+                        "concurrent-key-a",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                ),
+                () -> paymentTransactionService.createPayment(
+                        CUSTOMER_TOKEN,
+                        bookingId,
+                        "concurrent-key-b",
+                        new CreateCustomerPaymentRequest("FULL_PAYMENT")
+                )
+        );
+
+        long successCount = results.stream()
+                .filter(CustomerPaymentTransactionService.CreationResult.class::isInstance)
+                .count();
+        long conflictCount = results.stream()
+                .filter(AppException.class::isInstance)
+                .map(AppException.class::cast)
+                .filter(ex -> ex.getStatus() == HttpStatus.CONFLICT)
+                .count();
+
+        assertEquals(1, successCount);
+        assertEquals(1, conflictCount);
+        assertEquals(1, paymentRepository.findByBookingIdOrderByCreatedAtDesc(bookingId).size());
+    }
+
+    // IT05: Hai request dong thoi KHAC Idempotency-Key cung paymentOption -> chi 1 thanh cong
+    @Test
+    void testConcurrentDifferentKeysSameOptionAllowsOnlyOne() throws Exception {
+        String bookingId = createDefaultBooking("bk-it-05").booking().bookingId();
+        List<Object> results = runConcurrently(
+                () -> paymentTransactionService.createPayment(
+                        CUSTOMER_TOKEN,
+                        bookingId,
+                        "key-same-opt-1",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                ),
+                () -> paymentTransactionService.createPayment(
+                        CUSTOMER_TOKEN,
+                        bookingId,
+                        "key-same-opt-2",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                )
+        );
+
+        long successCount = results.stream()
+                .filter(CustomerPaymentTransactionService.CreationResult.class::isInstance)
+                .count();
+        long pendingConflictCount = results.stream()
+                .filter(AppException.class::isInstance)
+                .map(AppException.class::cast)
+                .filter(ex -> "PAYMENT_ALREADY_PENDING".equals(ex.getErrorCode()))
+                .count();
+
+        assertEquals(1, successCount);
+        assertEquals(1, pendingConflictCount);
+        assertEquals(1, paymentRepository.findByBookingIdOrderByCreatedAtDesc(bookingId).size());
+    }
+
+    // IT06: Kiem tra quyen so huu, role, booking het han va API doc khong lo giao dich
+    @Test
+    void testAuthorizationExpiredHoldAndReadOwnership() {
+        String bookingId = createDefaultBooking("bk-it-06").booking().bookingId();
+        var created = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                bookingId,
+                "pay-it-06",
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+        );
+        String paymentId = created.payment().paymentId();
+
+        // Nguoi khac va OWNER khong co role CUSTOMER khong duoc tao hoac doc payment
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.createPayment(
+                        OTHER_TOKEN,
+                        bookingId,
+                        "other-key",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                )
+        ).getStatus());
+
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.createPayment(
+                        OWNER_TOKEN,
+                        bookingId,
+                        "owner-key",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                )
+        ).getStatus());
+
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.getMyPayment(OTHER_TOKEN, paymentId)
+        ).getStatus());
+
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.getMyBookingPayments(OTHER_TOKEN, bookingId)
+        ).getStatus());
+
+        // Tao booking moi o khung gio 10:00-11:00 va cho het han giu cho
+        String expiredBookingId = reservationService.createBooking(
+                CUSTOMER_TOKEN,
+                "bk-it-06b",
+                new CreateCustomerBookingRequest(
+                        COURT_ID,
+                        List.of(new BookingItemRequest(date.toString(), dateTime("10:00"), dateTime("11:00"))),
+                        null,
+                        "Expired hold test"
+                )
+        ).booking().bookingId();
+        Instant past = Instant.now().minusSeconds(60);
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(expiredBookingId)),
+                new Update().set("holdExpiresAt", past),
+                Booking.class
+        );
+        AppException expiredEx = assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.createPayment(
+                        CUSTOMER_TOKEN,
+                        expiredBookingId,
+                        "pay-it-06b",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                )
+        );
+        assertEquals(HttpStatus.CONFLICT, expiredEx.getStatus());
+        assertEquals("HOLD_EXPIRED", expiredEx.getErrorCode());
+        assertTrue(paymentRepository.findByBookingIdOrderByCreatedAtDesc(expiredBookingId).isEmpty());
+    }
+
+    // IT07: Rollback khi slot khong con HOLD (sau khi findAndModify da cham vao Booking)
+    @Test
+    void testRollbackWhenSlotIsNotHold() {
+        String bookingId = createDefaultBooking("bk-it-07").booking().bookingId();
+        Instant originalUpdatedAt = bookingRepository.findById(bookingId).orElseThrow().getUpdatedAt();
+
+        List<BookingSlot> slots = bookingSlotRepository.findByBookingId(bookingId);
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(slots.get(0).getId())),
+                new Update().set("status", "RELEASED"),
+                BookingSlot.class
+        );
+
+        AppException ex = assertThrows(
+                AppException.class,
+                () -> paymentTransactionService.createPayment(
+                        CUSTOMER_TOKEN,
+                        bookingId,
+                        "pay-it-07",
+                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+                )
+        );
+        assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+        assertEquals("BOOKING_SLOTS_NOT_AVAILABLE", ex.getErrorCode());
+
+        assertTrue(paymentRepository.findByBookingIdOrderByCreatedAtDesc(bookingId).isEmpty());
+        Booking afterRollback = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals(originalUpdatedAt.toEpochMilli(), afterRollback.getUpdatedAt().toEpochMilli());
+    }
+
+    // IT08: Xac nhan noi bo nguyen tu, idempotency su kien va thanh toan den muon
+    @Test
+    void testInternalConfirmationAtomicAndLatePaymentRefundPending() {
+        // 1. Luong xac nhan dat coc 20% thanh cong
+        String bookingId = createDefaultBooking("bk-it-08a").booking().bookingId();
+        var created = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                bookingId,
+                "pay-it-08a",
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+        );
+
+        Instant paidAt = Instant.now();
+        var confirmResult = paymentTransactionService.confirmVerifiedPayment(
+                new TrustedPaymentConfirmation(
+                        created.payment().paymentId(),
+                        "TRUSTED_PROVIDER",
+                        "TXN-IT-08A",
+                        "EVT-IT-08A",
+                        BigDecimal.valueOf(200000),
+                        "VND",
+                        paidAt
+                )
+        );
+
+        assertTrue(confirmResult.confirmed());
+        assertFalse(confirmResult.latePaymentRefundPending());
+        assertFalse(confirmResult.duplicateEvent());
+
+        Payment confirmedPayment = paymentRepository.findById(created.payment().paymentId()).orElseThrow();
+        assertEquals("PAID", confirmedPayment.getStatus());
+
+        Booking confirmedBooking = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals("CONFIRMED", confirmedBooking.getStatus());
+        assertEquals("DEPOSIT_PAID", confirmedBooking.getPaymentStatus());
+        assertEquals(0, BigDecimal.valueOf(200000).compareTo(confirmedBooking.getPriceDetails().getPaidAmount()));
+        assertEquals(0, BigDecimal.valueOf(800000).compareTo(confirmedBooking.getPriceDetails().getRemainingAmount()));
+        assertNull(confirmedBooking.getHoldExpiresAt());
+
+        List<BookingSlot> confirmedSlots = bookingSlotRepository.findByBookingId(bookingId);
+        assertTrue(confirmedSlots.stream().allMatch(s -> "BOOKED".equals(s.getStatus()) && s.getExpiresAt() == null));
+
+        // Gui lap cung providerEventId -> idempotent
+        var dupResult = paymentTransactionService.confirmVerifiedPayment(
+                new TrustedPaymentConfirmation(
+                        created.payment().paymentId(),
+                        "TRUSTED_PROVIDER",
+                        "TXN-IT-08A",
+                        "EVT-IT-08A",
+                        BigDecimal.valueOf(200000),
+                        "VND",
+                        paidAt
+                )
+        );
+        assertTrue(dupResult.duplicateEvent());
+
+        // Bao toan replay createBooking ban dau sau khi da thanh toan
+        CreationResult replayedBooking = createDefaultBooking("bk-it-08a");
+        assertTrue(replayedBooking.replayed());
+        assertEquals("CONFIRMED", replayedBooking.booking().status());
+    }
+
+    // IT09: Thanh toan den muon khi booking het han giu cho -> Payment REFUND_PENDING, Booking/Slot khong CONFIRMED/BOOKED
+    @Test
+    void testLatePaymentMarksRefundPendingWithoutConfirmingBooking() {
+        String bookingId = createDefaultBooking("bk-it-09").booking().bookingId();
+        var created = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                bookingId,
+                "pay-it-09",
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+        );
+
+        // Gia lap hold da het han truoc khi webhook toi
+        Instant expiredAt = Instant.now().minusSeconds(30);
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(bookingId)),
+                new Update().set("holdExpiresAt", expiredAt),
+                Booking.class
+        );
+
+        var lateResult = paymentTransactionService.confirmVerifiedPayment(
+                new TrustedPaymentConfirmation(
+                        created.payment().paymentId(),
+                        "TRUSTED_PROVIDER",
+                        "TXN-IT-09",
+                        "EVT-IT-09",
+                        BigDecimal.valueOf(200000),
+                        "VND",
+                        Instant.now()
+                )
+        );
+
+        assertFalse(lateResult.confirmed());
+        assertTrue(lateResult.latePaymentRefundPending());
+
+        Payment payment = paymentRepository.findById(created.payment().paymentId()).orElseThrow();
+        assertEquals("REFUND_PENDING", payment.getStatus());
+        assertEquals("TXN-IT-09", payment.getTransactionCode());
+        assertNotNull(payment.getFailureReason());
+
+        Booking booking = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals("PENDING_PAYMENT", booking.getStatus());
+        assertEquals("UNPAID", booking.getPaymentStatus());
+
+        List<BookingSlot> slots = bookingSlotRepository.findByBookingId(bookingId);
+        assertTrue(slots.stream().allMatch(s -> "HOLD".equals(s.getStatus())));
+    }
+
+    private List<Object> runConcurrently(Callable<?> task1, Callable<?> task2) throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        try {
+            Callable<Object> wrap1 = () -> {
+                ready.countDown();
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                try {
+                    return task1.call();
+                } catch (AppException ex) {
+                    return ex;
+                }
+            };
+            Callable<Object> wrap2 = () -> {
+                ready.countDown();
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                try {
+                    return task2.call();
+                } catch (AppException ex) {
+                    return ex;
+                }
+            };
+
+            Future<Object> f1 = executor.submit(wrap1);
+            Future<Object> f2 = executor.submit(wrap2);
+
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+
+            return List.of(f1.get(15, TimeUnit.SECONDS), f2.get(15, TimeUnit.SECONDS));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+}

@@ -1,0 +1,857 @@
+package com.example.backend.services;
+
+import com.example.backend.dtos.payment.CreateCustomerPaymentRequest;
+import com.example.backend.dtos.payment.CustomerPaymentResponse;
+import com.example.backend.exceptions.AppException;
+import com.example.backend.models.Booking;
+import com.example.backend.models.BookingSlot;
+import com.example.backend.models.Payment;
+import com.example.backend.models.User;
+import com.example.backend.models.embedded.BookingItem;
+import com.example.backend.models.embedded.PriceDetails;
+import com.example.backend.repositories.BookingRepository;
+import com.example.backend.repositories.BookingSlotRepository;
+import com.example.backend.repositories.PaymentRepository;
+import com.example.backend.security.AuthHelper;
+import com.example.backend.services.CustomerBookingReservationService.PaymentEligibility;
+import com.example.backend.services.CustomerPaymentService.PreparedPayment;
+import com.mongodb.MongoException;
+import com.mongodb.client.result.UpdateResult;
+import lombok.RequiredArgsConstructor;
+import org.bson.Document;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.MongoDatabaseFactory;
+import org.springframework.data.mongodb.MongoTransactionManager;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Service điều phối giao dịch thanh toán trong MongoDB Transaction cho CUSTOMER.
+ * Bảo đảm idempotency, tuần tự hóa giao dịch đồng thời trên document Booking
+ * và cung cấp quy trình xác nhận giao dịch nội bộ cho nguồn tin cậy.
+ */
+@Service
+@RequiredArgsConstructor
+public class CustomerPaymentTransactionService {
+
+    private static final int MAX_TRANSACTION_ATTEMPTS = 5;
+    private static final Set<String> VALID_PAYMENT_OPTIONS =
+            Set.of("DEPOSIT_20_PERCENT", "FULL_PAYMENT");
+
+    private final AuthHelper authHelper;
+    private final CustomerPaymentService customerPaymentService;
+    private final CustomerBookingReservationService customerBookingReservationService;
+    private final BookingRepository bookingRepository;
+    private final BookingSlotRepository bookingSlotRepository;
+    private final PaymentRepository paymentRepository;
+    private final MongoDatabaseFactory mongoDatabaseFactory;
+    private final MongoTemplate mongoTemplate;
+
+    public record CreationResult(
+            CustomerPaymentResponse payment,
+            boolean replayed
+    ) {}
+
+    /**
+     * Dữ liệu xác nhận từ nguồn thanh toán đáng tin cậy (nội bộ / webhook đã verify).
+     * Không nhận trực tiếp từ API khách hàng.
+     */
+    public record TrustedPaymentConfirmation(
+            String paymentId,
+            String provider,
+            String transactionCode,
+            String providerEventId,
+            BigDecimal amount,
+            String currency,
+            Instant paidAt
+    ) {}
+
+    public record InternalConfirmationResult(
+            CustomerPaymentResponse payment,
+            boolean confirmed,
+            boolean latePaymentRefundPending,
+            boolean duplicateEvent
+    ) {}
+
+    public CreationResult createPayment(
+            String authorizationHeader,
+            String bookingId,
+            String idempotencyKey,
+            CreateCustomerPaymentRequest request
+    ) {
+        return createPayment(
+                authorizationHeader,
+                bookingId,
+                idempotencyKey,
+                request,
+                null
+        );
+    }
+
+    CreationResult createPayment(
+            String authorizationHeader,
+            String bookingId,
+            String idempotencyKey,
+            CreateCustomerPaymentRequest request,
+            Instant fixedNow
+    ) {
+        User customer = authenticateCustomerOnly(
+                authorizationHeader,
+                "Tài khoản không có quyền thực hiện thanh toán đặt sân"
+        );
+
+        validateObjectId(bookingId, "ID đơn đặt sân không hợp lệ");
+        validateIdempotencyKey(idempotencyKey);
+        String normalizedOption = validatePaymentOption(request);
+
+        String paymentId = generatePaymentId(customer.getId(), bookingId, idempotencyKey);
+
+        // Kiểm tra nhanh replay trước khi mở transaction
+        Payment existingPayment = paymentRepository.findById(paymentId).orElse(null);
+        if (existingPayment != null) {
+            Booking existingBooking = bookingRepository.findById(bookingId).orElse(null);
+            return replayPayment(
+                    existingPayment,
+                    existingBooking,
+                    customer.getId(),
+                    bookingId,
+                    normalizedOption
+            );
+        }
+
+        verifyTransactionSupport();
+
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(new MongoTransactionManager(mongoDatabaseFactory));
+
+        for (int attempt = 1; attempt <= MAX_TRANSACTION_ATTEMPTS; attempt++) {
+            try {
+                return transactionTemplate.execute(status -> {
+                    Payment previous = mongoTemplate.findById(paymentId, Payment.class);
+                    Booking currentBooking = mongoTemplate.findById(bookingId, Booking.class);
+
+                    if (previous != null) {
+                        return replayPayment(
+                                previous,
+                                currentBooking,
+                                customer.getId(),
+                                bookingId,
+                                normalizedOption
+                        );
+                    }
+
+                    if (currentBooking == null
+                            || !Objects.equals(currentBooking.getCustomerId(), customer.getId())) {
+                        throw new AppException(
+                                HttpStatus.NOT_FOUND,
+                                "BOOKING_NOT_FOUND",
+                                "Không tìm thấy đơn đặt sân"
+                        );
+                    }
+
+                    Instant effectiveNow = fixedNow != null ? fixedNow : Instant.now();
+                    Instant lockTimestamp = nextDistinctMillis(
+                            effectiveNow,
+                            currentBooking.getUpdatedAt()
+                    );
+
+                    // Lớp 2: Tuần tự hóa transaction bằng thao tác ghi có điều kiện trên Booking
+                    Query lockQuery = Query.query(
+                            Criteria.where("_id").is(bookingId)
+                                    .and("customerId").is(customer.getId())
+                                    .and("status").is("PENDING_PAYMENT")
+                                    .and("paymentStatus").is("UNPAID")
+                                    .and("holdExpiresAt").gt(effectiveNow)
+                    );
+                    Update lockUpdate = new Update().set("updatedAt", lockTimestamp);
+                    Booking lockedBooking = mongoTemplate.findAndModify(
+                            lockQuery,
+                            lockUpdate,
+                            FindAndModifyOptions.options().returnNew(true),
+                            Booking.class
+                    );
+
+                    if (lockedBooking == null) {
+                        customerPaymentService.preparePayment(
+                                authorizationHeader,
+                                bookingId,
+                                request,
+                                effectiveNow
+                        );
+                        throw new AppException(
+                                HttpStatus.CONFLICT,
+                                "BOOKING_NOT_ELIGIBLE_FOR_PAYMENT",
+                                "Đơn đặt sân không đủ điều kiện để tạo giao dịch thanh toán"
+                        );
+                    }
+
+                    Payment replayAfterLock = mongoTemplate.findById(paymentId, Payment.class);
+                    if (replayAfterLock != null) {
+                        return replayPayment(
+                                replayAfterLock,
+                                lockedBooking,
+                                customer.getId(),
+                                bookingId,
+                                normalizedOption
+                        );
+                    }
+
+                    PreparedPayment prepared = customerPaymentService.preparePayment(
+                            authorizationHeader,
+                            bookingId,
+                            request,
+                            effectiveNow
+                    );
+
+                    Payment paymentToSave = prepared.payment();
+                    paymentToSave.setId(paymentId);
+                    paymentToSave.setCreatedAt(effectiveNow);
+                    paymentToSave.setUpdatedAt(effectiveNow);
+
+                    mongoTemplate.insert(paymentToSave);
+
+                    return new CreationResult(
+                            CustomerPaymentResponse.from(paymentToSave, lockedBooking),
+                            false
+                    );
+                });
+            } catch (DuplicateKeyException ex) {
+                Payment existing = mongoTemplate.findById(paymentId, Payment.class);
+                if (existing != null) {
+                    Booking existingBooking = mongoTemplate.findById(bookingId, Booking.class);
+                    return replayPayment(
+                            existing,
+                            existingBooking,
+                            customer.getId(),
+                            bookingId,
+                            normalizedOption
+                    );
+                }
+                throw ex;
+            } catch (RuntimeException ex) {
+                if (ex instanceof AppException) {
+                    throw ex;
+                }
+                MongoException mongoError = findMongoException(ex);
+                if (mongoError != null && mongoError.hasErrorLabel("UnknownTransactionCommitResult")) {
+                    Payment committed = mongoTemplate.findById(paymentId, Payment.class);
+                    if (committed != null) {
+                        Booking currentBooking = mongoTemplate.findById(bookingId, Booking.class);
+                        return replayPayment(
+                                committed,
+                                currentBooking,
+                                customer.getId(),
+                                bookingId,
+                                normalizedOption
+                        );
+                    }
+                    throw transactionUnavailable();
+                }
+                if (mongoError != null && mongoError.hasErrorLabel("TransientTransactionError")) {
+                    if (attempt < MAX_TRANSACTION_ATTEMPTS) {
+                        pauseBeforeRetry(attempt);
+                        continue;
+                    }
+                    throw transactionUnavailable();
+                }
+                throw ex;
+            }
+        }
+
+        throw transactionUnavailable();
+    }
+
+    public CustomerPaymentResponse getMyPayment(
+            String authorizationHeader,
+            String paymentId
+    ) {
+        User customer = authenticateCustomerOnly(
+                authorizationHeader,
+                "Tài khoản không có quyền xem giao dịch thanh toán"
+        );
+        validateObjectId(paymentId, "ID giao dịch thanh toán không hợp lệ");
+
+        Payment payment = paymentRepository.findById(paymentId).orElse(null);
+        if (payment == null || !Objects.equals(payment.getCustomerId(), customer.getId())) {
+            throw new AppException(
+                    HttpStatus.NOT_FOUND,
+                    "PAYMENT_NOT_FOUND",
+                    "Không tìm thấy giao dịch thanh toán"
+            );
+        }
+
+        Booking booking = payment.getBookingId() != null
+                ? bookingRepository.findById(payment.getBookingId()).orElse(null)
+                : null;
+        if (booking == null || !Objects.equals(booking.getCustomerId(), customer.getId())) {
+            throw new AppException(
+                    HttpStatus.NOT_FOUND,
+                    "PAYMENT_NOT_FOUND",
+                    "Không tìm thấy giao dịch thanh toán"
+            );
+        }
+
+        return CustomerPaymentResponse.from(payment, booking);
+    }
+
+    public List<CustomerPaymentResponse> getMyBookingPayments(
+            String authorizationHeader,
+            String bookingId
+    ) {
+        User customer = authenticateCustomerOnly(
+                authorizationHeader,
+                "Tài khoản không có quyền xem giao dịch thanh toán"
+        );
+        validateObjectId(bookingId, "ID đơn đặt sân không hợp lệ");
+
+        Booking booking = bookingRepository.findById(bookingId).orElse(null);
+        if (booking == null || !Objects.equals(booking.getCustomerId(), customer.getId())) {
+            throw new AppException(
+                    HttpStatus.NOT_FOUND,
+                    "BOOKING_NOT_FOUND",
+                    "Không tìm thấy đơn đặt sân"
+            );
+        }
+
+        return paymentRepository.findByBookingIdOrderByCreatedAtDesc(booking.getId()).stream()
+                .filter(Objects::nonNull)
+                .filter(payment -> Objects.equals(payment.getCustomerId(), customer.getId()))
+                .map(payment -> CustomerPaymentResponse.from(payment, booking))
+                .toList();
+    }
+
+    /**
+     * Nghiệp vụ xác nhận giao dịch nội bộ sau khi đã xác thực bằng chứng từ nguồn tin cậy.
+     * Lưu ý: chưa cập nhật booking.paymentOption cho đến khi field bất biến initialPaymentOption được thông qua.
+     */
+    InternalConfirmationResult confirmVerifiedPayment(TrustedPaymentConfirmation confirmation) {
+        return confirmVerifiedPayment(confirmation, null);
+    }
+
+    InternalConfirmationResult confirmVerifiedPayment(
+            TrustedPaymentConfirmation confirmation,
+            Instant fixedNow
+    ) {
+        validateTrustedConfirmation(confirmation);
+        verifyTransactionSupport();
+        verifyPaymentConfirmationIndexes();
+
+        Payment existingByEvent = mongoTemplate.findOne(
+                Query.query(Criteria.where("providerEventId").is(confirmation.providerEventId())),
+                Payment.class
+        );
+        if (existingByEvent != null) {
+            return handleDuplicateProviderEvent(existingByEvent, confirmation);
+        }
+
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(new MongoTransactionManager(mongoDatabaseFactory));
+
+        for (int attempt = 1; attempt <= MAX_TRANSACTION_ATTEMPTS; attempt++) {
+            try {
+                return transactionTemplate.execute(status -> {
+                    Payment duplicateEvent = mongoTemplate.findOne(
+                            Query.query(Criteria.where("providerEventId")
+                                    .is(confirmation.providerEventId())),
+                            Payment.class
+                    );
+                    if (duplicateEvent != null) {
+                        return handleDuplicateProviderEvent(duplicateEvent, confirmation);
+                    }
+
+                    Payment payment = mongoTemplate.findById(
+                            confirmation.paymentId(),
+                            Payment.class
+                    );
+                    if (payment == null) {
+                        throw new AppException(
+                                HttpStatus.NOT_FOUND,
+                                "PAYMENT_NOT_FOUND",
+                                "Không tìm thấy giao dịch thanh toán"
+                        );
+                    }
+
+                    if (!"PENDING".equals(payment.getStatus())) {
+                        throw new AppException(
+                                HttpStatus.CONFLICT,
+                                "PAYMENT_STATUS_NOT_ELIGIBLE",
+                                "Giao dịch không còn ở trạng thái chờ xử lý"
+                        );
+                    }
+
+                    if (!"VND".equals(payment.getCurrency())
+                            || payment.getAmount() == null
+                            || payment.getAmount().compareTo(confirmation.amount()) != 0) {
+                        throw new AppException(
+                                HttpStatus.CONFLICT,
+                                "PAYMENT_AMOUNT_MISMATCH",
+                                "Số tiền hoặc đơn vị tiền tệ xác nhận không khớp với giao dịch"
+                        );
+                    }
+
+                    Booking booking = mongoTemplate.findById(payment.getBookingId(), Booking.class);
+                    if (booking == null
+                            || !Objects.equals(booking.getCustomerId(), payment.getCustomerId())) {
+                        throw new AppException(
+                                HttpStatus.NOT_FOUND,
+                                "BOOKING_NOT_FOUND",
+                                "Không tìm thấy đơn đặt sân của giao dịch"
+                        );
+                    }
+
+                    Instant effectiveNow = fixedNow != null ? fixedNow : Instant.now();
+                    if (!isConfirmableBookingAndSlots(booking, effectiveNow)) {
+                        return markLatePaymentRefundPending(
+                                payment,
+                                booking,
+                                confirmation,
+                                effectiveNow
+                        );
+                    }
+
+                    return confirmBookingAndSlotsAtomically(
+                            payment,
+                            booking,
+                            confirmation,
+                            effectiveNow
+                    );
+                });
+            } catch (RuntimeException ex) {
+                if (ex instanceof AppException) {
+                    throw ex;
+                }
+                MongoException mongoError = findMongoException(ex);
+                if (mongoError != null && mongoError.hasErrorLabel("TransientTransactionError")) {
+                    if (attempt < MAX_TRANSACTION_ATTEMPTS) {
+                        pauseBeforeRetry(attempt);
+                        continue;
+                    }
+                    throw transactionUnavailable();
+                }
+                throw ex;
+            }
+        }
+
+        throw transactionUnavailable();
+    }
+
+    private InternalConfirmationResult handleDuplicateProviderEvent(
+            Payment existingByEvent,
+            TrustedPaymentConfirmation confirmation
+    ) {
+        if (!Objects.equals(existingByEvent.getId(), confirmation.paymentId())) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "DUPLICATE_PROVIDER_EVENT",
+                    "Mã sự kiện giao dịch từ nhà cung cấp đã được sử dụng cho giao dịch khác"
+            );
+        }
+        Booking booking = mongoTemplate.findById(existingByEvent.getBookingId(), Booking.class);
+        boolean isConfirmed = "PAID".equals(existingByEvent.getStatus());
+        boolean isRefundPending = "REFUND_PENDING".equals(existingByEvent.getStatus());
+        return new InternalConfirmationResult(
+                CustomerPaymentResponse.from(existingByEvent, booking),
+                isConfirmed,
+                isRefundPending,
+                true
+        );
+    }
+
+    private boolean isConfirmableBookingAndSlots(Booking booking, Instant now) {
+        PaymentEligibility eligibility =
+                customerBookingReservationService.evaluatePaymentEligibility(booking, now);
+        if (!eligibility.eligible()) {
+            return false;
+        }
+        List<BookingSlot> slots = bookingSlotRepository.findByBookingId(booking.getId());
+        List<BookingItem> items = booking.getItems();
+        if (slots == null || items == null || slots.size() != items.size()) {
+            return false;
+        }
+
+        Map<String, BookingSlot> slotsByKey = new HashMap<>(slots.size());
+        for (BookingSlot slot : slots) {
+            if (slot == null
+                    || !Objects.equals(booking.getId(), slot.getBookingId())
+                    || !Objects.equals(booking.getCourtId(), slot.getCourtId())
+                    || !"HOLD".equals(slot.getStatus())
+                    || slot.getExpiresAt() == null
+                    || !slot.getExpiresAt().isAfter(now)
+                    || !slot.getExpiresAt().equals(booking.getHoldExpiresAt())) {
+                return false;
+            }
+            String key = slot.getSlotDate() + "|" + slot.getStartAt() + "|" + slot.getEndAt();
+            if (slotsByKey.putIfAbsent(key, slot) != null) {
+                return false;
+            }
+        }
+
+        for (BookingItem item : items) {
+            String key = item.getBookingDate() + "|" + item.getStartAt() + "|" + item.getEndAt();
+            if (slotsByKey.remove(key) == null) {
+                return false;
+            }
+        }
+        return slotsByKey.isEmpty();
+    }
+
+    private InternalConfirmationResult confirmBookingAndSlotsAtomically(
+            Payment payment,
+            Booking booking,
+            TrustedPaymentConfirmation confirmation,
+            Instant now
+    ) {
+        String paymentType = payment.getPaymentType();
+        if (!"DEPOSIT".equals(paymentType) && !"FULL".equals(paymentType)) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "UNSUPPORTED_PAYMENT_TYPE",
+                    "Loại giao dịch không hỗ trợ xác nhận thanh toán lần đầu"
+            );
+        }
+
+        PriceDetails price = booking.getPriceDetails();
+        BigDecimal paidAmount = payment.getAmount();
+        BigDecimal remainingAmount = "FULL".equals(paymentType)
+                ? BigDecimal.ZERO
+                : price.getOriginalAmount().subtract(paidAmount);
+        String newPaymentStatus = "FULL".equals(paymentType) ? "PAID" : "DEPOSIT_PAID";
+
+        Payment updatedPayment = mongoTemplate.findAndModify(
+                Query.query(Criteria.where("_id").is(payment.getId()).and("status").is("PENDING")),
+                new Update()
+                        .set("status", "PAID")
+                        .set("paidAt", confirmation.paidAt())
+                        .set("provider", confirmation.provider())
+                        .set("transactionCode", confirmation.transactionCode())
+                        .set("providerEventId", confirmation.providerEventId())
+                        .set("updatedAt", now),
+                FindAndModifyOptions.options().returnNew(true),
+                Payment.class
+        );
+        if (updatedPayment == null) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_CONFIRMATION_CONFLICT",
+                    "Không thể cập nhật trạng thái thanh toán"
+            );
+        }
+
+        Booking updatedBooking = mongoTemplate.findAndModify(
+                Query.query(
+                        Criteria.where("_id").is(booking.getId())
+                                .and("status").is("PENDING_PAYMENT")
+                                .and("paymentStatus").is("UNPAID")
+                                .and("holdExpiresAt").gt(now)
+                ),
+                new Update()
+                        .set("status", "CONFIRMED")
+                        .set("paymentStatus", newPaymentStatus)
+                        .set("priceDetails.paidAmount", paidAmount)
+                        .set("priceDetails.remainingAmount", remainingAmount)
+                        .set("holdExpiresAt", null)
+                        .set("updatedAt", now),
+                FindAndModifyOptions.options().returnNew(true),
+                Booking.class
+        );
+        if (updatedBooking == null) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "BOOKING_CONFIRMATION_CONFLICT",
+                    "Đơn đặt sân đã thay đổi trạng thái hoặc hết hạn giữ chỗ"
+            );
+        }
+
+        UpdateResult slotResult = mongoTemplate.updateMulti(
+                Query.query(
+                        Criteria.where("bookingId").is(booking.getId())
+                                .and("status").is("HOLD")
+                                .and("expiresAt").ne(null).gt(now)
+                ),
+                new Update()
+                        .set("status", "BOOKED")
+                        .set("expiresAt", null)
+                        .set("updatedAt", now),
+                BookingSlot.class
+        );
+
+        int expectedSlots = booking.getItems() != null ? booking.getItems().size() : 0;
+        if (slotResult.getModifiedCount() != expectedSlots) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "BOOKING_SLOTS_NOT_AVAILABLE",
+                    "Không thể xác nhận toàn bộ khung giờ của đơn đặt sân"
+            );
+        }
+
+        return new InternalConfirmationResult(
+                CustomerPaymentResponse.from(updatedPayment, updatedBooking),
+                true,
+                false,
+                false
+        );
+    }
+
+    private InternalConfirmationResult markLatePaymentRefundPending(
+            Payment payment,
+            Booking booking,
+            TrustedPaymentConfirmation confirmation,
+            Instant now
+    ) {
+        String reason = "Giao dịch đã thu tiền sau khi hết hạn giữ chỗ hoặc mất khung giờ; cần đối soát hoàn tiền.";
+        Payment updatedPayment = mongoTemplate.findAndModify(
+                Query.query(Criteria.where("_id").is(payment.getId()).and("status").is("PENDING")),
+                new Update()
+                        .set("status", "REFUND_PENDING")
+                        .set("paidAt", confirmation.paidAt())
+                        .set("provider", confirmation.provider())
+                        .set("transactionCode", confirmation.transactionCode())
+                        .set("providerEventId", confirmation.providerEventId())
+                        .set("failureReason", reason)
+                        .set("updatedAt", now),
+                FindAndModifyOptions.options().returnNew(true),
+                Payment.class
+        );
+        if (updatedPayment == null) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_CONFIRMATION_CONFLICT",
+                    "Không thể ghi nhận giao dịch chờ đối soát hoàn tiền"
+            );
+        }
+        return new InternalConfirmationResult(
+                CustomerPaymentResponse.from(updatedPayment, booking),
+                false,
+                true,
+                false
+        );
+    }
+
+    private CreationResult replayPayment(
+            Payment payment,
+            Booking booking,
+            String customerId,
+            String bookingId,
+            String requestedOption
+    ) {
+        if (!Objects.equals(payment.getCustomerId(), customerId)
+                || !Objects.equals(payment.getBookingId(), bookingId)
+                || booking == null
+                || !Objects.equals(booking.getCustomerId(), customerId)) {
+            throw new AppException(
+                    HttpStatus.NOT_FOUND,
+                    "BOOKING_NOT_FOUND",
+                    "Không tìm thấy đơn đặt sân"
+            );
+        }
+
+        String savedOption = "DEPOSIT".equals(payment.getPaymentType())
+                ? "DEPOSIT_20_PERCENT"
+                : "FULL".equals(payment.getPaymentType()) ? "FULL_PAYMENT" : null;
+
+        if (!Objects.equals(savedOption, requestedOption)) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "IDEMPOTENCY_KEY_CONFLICT",
+                    "Idempotency-Key đã được sử dụng cho hình thức thanh toán khác"
+            );
+        }
+
+        return new CreationResult(
+                CustomerPaymentResponse.from(payment, booking),
+                true
+        );
+    }
+
+    private User authenticateCustomerOnly(String authorizationHeader, String forbiddenMessage) {
+        User customer = authHelper.authenticateCustomer(authorizationHeader);
+        if (customer.getRoles() == null || !customer.getRoles().contains("CUSTOMER")) {
+            throw new AppException(
+                    HttpStatus.FORBIDDEN,
+                    "FORBIDDEN_CUSTOMER_ONLY",
+                    forbiddenMessage
+            );
+        }
+        return customer;
+    }
+
+    private void validateObjectId(String id, String message) {
+        if (id == null || !org.bson.types.ObjectId.isValid(id)) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    message
+            );
+        }
+    }
+
+    private void validateIdempotencyKey(String key) {
+        if (key == null || !key.matches("[A-Za-z0-9._:-]{1,128}")) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_IDEMPOTENCY_KEY",
+                    "Idempotency-Key không hợp lệ hoặc chưa được cung cấp"
+            );
+        }
+    }
+
+    private String validatePaymentOption(CreateCustomerPaymentRequest request) {
+        if (request == null || request.paymentOption() == null || request.paymentOption().isBlank()) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "Vui lòng chọn hình thức thanh toán"
+            );
+        }
+        String normalized = request.paymentOption().trim();
+        if (!VALID_PAYMENT_OPTIONS.contains(normalized)) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "Hình thức thanh toán không hợp lệ"
+            );
+        }
+        return normalized;
+    }
+
+    private void validateTrustedConfirmation(TrustedPaymentConfirmation confirmation) {
+        if (confirmation == null
+                || confirmation.paymentId() == null
+                || !org.bson.types.ObjectId.isValid(confirmation.paymentId())
+                || confirmation.provider() == null || confirmation.provider().isBlank()
+                || confirmation.transactionCode() == null || confirmation.transactionCode().isBlank()
+                || confirmation.providerEventId() == null || confirmation.providerEventId().isBlank()
+                || confirmation.amount() == null || confirmation.amount().compareTo(BigDecimal.ZERO) <= 0
+                || !"VND".equals(confirmation.currency())
+                || confirmation.paidAt() == null) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_PAYMENT_CONFIRMATION",
+                    "Thông tin xác nhận giao dịch không hợp lệ"
+            );
+        }
+    }
+
+    private String generatePaymentId(String customerId, String bookingId, String key) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(
+                    ("payment:" + customerId + ":" + bookingId + ":" + key)
+                            .getBytes(StandardCharsets.UTF_8)
+            );
+            return HexFormat.of().formatHex(hash).substring(0, 24);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private Instant nextDistinctMillis(Instant now, Instant previousUpdatedAt) {
+        long nowMillis = now.toEpochMilli();
+        long prevMillis = previousUpdatedAt != null ? previousUpdatedAt.toEpochMilli() : -1L;
+        return nowMillis > prevMillis
+                ? Instant.ofEpochMilli(nowMillis)
+                : Instant.ofEpochMilli(prevMillis + 1);
+    }
+
+    private void verifyTransactionSupport() {
+        Document hello = mongoTemplate.executeCommand(new Document("hello", 1));
+        boolean supportsTransactions =
+                hello.getString("setName") != null
+                || "isdbgrid".equals(hello.getString("msg"));
+
+        if (!supportsTransactions) {
+            throw new AppException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "TRANSACTION_NOT_AVAILABLE",
+                    "Database chưa hỗ trợ transaction để xử lý giao dịch thanh toán an toàn"
+            );
+        }
+    }
+
+    private void verifyPaymentConfirmationIndexes() {
+        boolean hasTxnIndex = false;
+        boolean hasEventIndex = false;
+
+        for (Document index : mongoTemplate.getCollection("payments").listIndexes()) {
+            if (!Boolean.TRUE.equals(index.get("unique"))) {
+                continue;
+            }
+            Document key = index.get("key", Document.class);
+            Document partialFilter = index.get("partialFilterExpression", Document.class);
+            if (key == null || partialFilter == null) {
+                continue;
+            }
+            if (new Document("transactionCode", 1).equals(key)
+                    && hasStringTypeFilter(partialFilter, "transactionCode")) {
+                hasTxnIndex = true;
+            }
+            if (new Document("providerEventId", 1).equals(key)
+                    && hasStringTypeFilter(partialFilter, "providerEventId")) {
+                hasEventIndex = true;
+            }
+        }
+
+        if (!hasTxnIndex || !hasEventIndex) {
+            throw new AppException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "PAYMENT_INDEX_NOT_AVAILABLE",
+                    "Database chưa có đủ unique partial index cho giao dịch thanh toán"
+            );
+        }
+    }
+
+    private boolean hasStringTypeFilter(Document partialFilter, String field) {
+        if (partialFilter.size() != 1) {
+            return false;
+        }
+        Document fieldFilter = partialFilter.get(field, Document.class);
+        return fieldFilter != null
+                && fieldFilter.size() == 1
+                && "string".equals(fieldFilter.get("$type"));
+    }
+
+    private MongoException findMongoException(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof MongoException mongoError) {
+                return mongoError;
+            }
+            current = current.getCause();
+        }
+        return null;
+    }
+
+    private void pauseBeforeRetry(int attempt) {
+        try {
+            Thread.sleep(15L * attempt);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private AppException transactionUnavailable() {
+        return new AppException(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "PAYMENT_TRANSACTION_UNAVAILABLE",
+                "Chưa thể xác nhận kết quả giao dịch thanh toán. Vui lòng thử lại với cùng Idempotency-Key"
+        );
+    }
+}
