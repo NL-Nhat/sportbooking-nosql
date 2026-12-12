@@ -326,6 +326,8 @@ public class CustomerBookingService {
                         .build();
 
         // 12. Tao booking cha
+        String initialPaymentOption =
+        normalizePaymentOption(request.paymentOption());
         Booking booking =
                 Booking.builder()
                         .id(bookingId)
@@ -338,11 +340,9 @@ public class CustomerBookingService {
                                 totalDurationMinutes
                         )
                         .priceDetails(priceDetails)
-                        .paymentOption(
-                                normalizePaymentOption(
-                                        request.paymentOption()
-                                )
-                        )
+                        .paymentOption(initialPaymentOption)
+                        .initialPaymentOption(initialPaymentOption)
+                        
                         .status("PENDING_PAYMENT")
                         .paymentStatus("UNPAID")
                         .holdExpiresAt(holdExpiresAt)

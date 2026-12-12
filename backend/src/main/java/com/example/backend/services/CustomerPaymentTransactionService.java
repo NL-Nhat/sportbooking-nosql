@@ -289,6 +289,63 @@ public class CustomerPaymentTransactionService {
         throw transactionUnavailable();
     }
 
+    // Thanh toan mo phong cho do an
+public CustomerPaymentResponse simulatePayment(
+        String authorizationHeader,
+        String paymentId
+) {
+    // Kiem tra quyen va quyen so huu giao dich
+    CustomerPaymentResponse payment =
+            getMyPayment(authorizationHeader, paymentId);
+
+    // Chi ho tro thanh toan lan dau
+    if (!"DEPOSIT".equals(payment.paymentType())
+            && !"FULL".equals(payment.paymentType())) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "UNSUPPORTED_PAYMENT_TYPE",
+                "Loại giao dịch không được hỗ trợ"
+        );
+    }
+
+    // Neu da thanh toan demo thi tra lai ket qua cu
+    if ("PAID".equals(payment.status())
+            && "DEMO".equals(payment.provider())) {
+        return payment;
+    }
+
+    // Chi xu ly giao dich dang cho thanh toan
+    if (!"PENDING".equals(payment.status())
+            || !"ONLINE".equals(payment.method())
+            || (payment.provider() != null
+                && !"DEMO".equals(payment.provider()))
+            || payment.transactionCode() != null) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "PAYMENT_STATUS_NOT_ELIGIBLE",
+                "Giao dịch không đủ điều kiện thanh toán mô phỏng"
+        );
+    }
+
+    // Tao thong tin xac nhan tu Backend
+    TrustedPaymentConfirmation confirmation =
+            new TrustedPaymentConfirmation(
+                    paymentId,
+                    "DEMO",
+                    "DEMO-TXN-" + paymentId,
+                    "DEMO-EVENT-" + paymentId,
+                    payment.amount(),
+                    payment.currency(),
+                    Instant.now()
+            );
+
+        // Xac nhan bang MongoDB Transaction
+        InternalConfirmationResult result =
+                confirmVerifiedPayment(confirmation);
+
+        return result.payment();
+    }
+
     public CustomerPaymentResponse getMyPayment(
             String authorizationHeader,
             String paymentId
@@ -431,21 +488,30 @@ public class CustomerPaymentTransactionService {
 
                     Instant effectiveNow = fixedNow != null ? fixedNow : Instant.now();
                     if (!isConfirmableBookingAndSlots(booking, effectiveNow)) {
-                        return markLatePaymentRefundPending(
-                                payment,
-                                booking,
-                                confirmation,
-                                effectiveNow
-                        );
-                    }
 
-                    return confirmBookingAndSlotsAtomically(
-                            payment,
-                            booking,
-                            confirmation,
-                            fixedNow
-                    );
-                });
+                        if ("DEMO".equals(confirmation.provider())) {
+                            throw new AppException(
+                                    HttpStatus.CONFLICT,
+                                    "BOOKING_NOT_ELIGIBLE_FOR_PAYMENT",
+                                    "Đơn đặt sân đã hết hạn hoặc khung giờ không còn hợp lệ"
+                            );
+                        }
+
+                        return markLatePaymentRefundPending(
+        payment,
+        booking,
+        confirmation,
+        effectiveNow
+    );
+}
+
+return confirmBookingAndSlotsAtomically(
+        payment,
+        booking,
+        confirmation,
+        fixedNow
+);
+});
             } catch (DuplicateKeyException ex) {
                 Payment byEvent = mongoTemplate.findOne(
                         Query.query(Criteria.where("providerEventId")
@@ -612,20 +678,42 @@ public class CustomerPaymentTransactionService {
         }
 
         String expectedBookingOption = "FULL".equals(paymentType)
-                ? "FULL_PAYMENT"
-                : "DEPOSIT_20_PERCENT";
-        if (!Objects.equals(expectedBookingOption, booking.getPaymentOption())) {
+        ? "FULL_PAYMENT"
+        : "DEPOSIT_20_PERCENT";
+
+        // Giu lai hinh thuc thanh toan ban dau
+        String initialPaymentOption = booking.getInitialPaymentOption();
+
+        // Ho tro booking cu chua co field initialPaymentOption
+        if (initialPaymentOption == null || initialPaymentOption.isBlank()) {
+            initialPaymentOption = booking.getPaymentOption();
+        }
+
+        if (initialPaymentOption == null
+                || !VALID_PAYMENT_OPTIONS.contains(initialPaymentOption)) {
             throw new AppException(
                     HttpStatus.CONFLICT,
-                    "PAYMENT_OPTION_CONFIRMATION_BLOCKED",
-                    "Chưa thể xác nhận giao dịch khác với paymentOption ban đầu của đơn đặt sân vì Booking chưa có trường bất biến initialPaymentOption"
+                    "INVALID_INITIAL_PAYMENT_OPTION",
+                    "Hình thức thanh toán ban đầu không hợp lệ"
             );
         }
 
         Instant writeNow = fixedNow != null ? fixedNow : Instant.now();
-        if (booking.getHoldExpiresAt() == null || !booking.getHoldExpiresAt().isAfter(writeNow)) {
-            return markLatePaymentRefundPending(payment, booking, confirmation, writeNow);
+        if (booking.getHoldExpiresAt() == null
+        || !booking.getHoldExpiresAt().isAfter(writeNow)) {
+
+        if ("DEMO".equals(confirmation.provider())) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "HOLD_EXPIRED",
+                    "Đơn đặt sân đã hết thời hạn giữ chỗ"
+            );
         }
+
+        return markLatePaymentRefundPending(
+                payment, booking, confirmation, writeNow
+        );
+    }
 
         PriceDetails price = booking.getPriceDetails();
         BigDecimal paidAmount = payment.getAmount();
@@ -663,6 +751,8 @@ public class CustomerPaymentTransactionService {
                 ),
                 new Update()
                         .set("status", "CONFIRMED")
+                        .set("initialPaymentOption", initialPaymentOption)
+                        .set("paymentOption", expectedBookingOption)
                         .set("paymentStatus", newPaymentStatus)
                         .set("priceDetails.paidAmount", paidAmount)
                         .set("priceDetails.remainingAmount", remainingAmount)

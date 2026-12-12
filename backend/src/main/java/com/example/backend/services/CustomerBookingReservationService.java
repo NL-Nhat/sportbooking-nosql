@@ -596,12 +596,24 @@ public class CustomerBookingReservationService {
                 ? "DEPOSIT_20_PERCENT"
                 : request.paymentOption();
 
-        if (!Objects.equals(
-                booking.getPaymentOption(),
-                paymentOption
-        )) {
+        String savedPaymentOption = booking.getInitialPaymentOption();
 
-            return false;
+        // Ho tro booking cu chua co initialPaymentOption
+        if (savedPaymentOption == null || savedPaymentOption.isBlank()) {
+
+        if ("PENDING_PAYMENT".equals(booking.getStatus())
+                && "UNPAID".equals(booking.getPaymentStatus())) {
+
+                savedPaymentOption = booking.getPaymentOption();
+
+        } else {
+                return false;
+        }
+        }
+
+        // Kiem tra hinh thuc thanh toan ban dau
+        if (!Objects.equals(savedPaymentOption, paymentOption)) {
+        return false;
         }
 
         try {

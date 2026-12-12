@@ -3,6 +3,7 @@ package com.example.backend.services;
 import com.example.backend.dtos.booking.CreateCustomerBookingRequest;
 import com.example.backend.dtos.booking.CreateCustomerBookingRequest.BookingItemRequest;
 import com.example.backend.dtos.payment.CreateCustomerPaymentRequest;
+import com.example.backend.dtos.payment.CustomerPaymentResponse;
 import com.example.backend.exceptions.AppException;
 import com.example.backend.models.Booking;
 import com.example.backend.models.BookingSlot;
@@ -647,9 +648,9 @@ class CustomerPaymentTransactionIntegrationTest {
         assertTrue(slots.stream().allMatch(s -> "HOLD".equals(s.getStatus())));
     }
 
-    // IT10: Xac nhan FULL_PAYMENT thanh cong khi don tao bang FULL_PAYMENT; bi chan khi don tao bang DEPOSIT_20_PERCENT
+    // IT10: Xac nhan FULL_PAYMENT va bao toan hinh thuc thanh toan ban dau
     @Test
-    void testFullPaymentConfirmationAndInitialPaymentOptionBlocker() {
+    void testFullPaymentConfirmationAndInitialPaymentOption() {
         // Case A: Booking tao voi FULL_PAYMENT -> xac nhan FULL thanh cong
         CreationResult fullCreatedBooking = reservationService.createBooking(
                 CUSTOMER_TOKEN,
@@ -685,6 +686,7 @@ class CustomerPaymentTransactionIntegrationTest {
         assertEquals("CONFIRMED", savedFullBooking.getStatus());
         assertEquals("PAID", savedFullBooking.getPaymentStatus());
         assertEquals("FULL_PAYMENT", savedFullBooking.getPaymentOption());
+        assertEquals("FULL_PAYMENT", savedFullBooking.getInitialPaymentOption());
         assertEquals(0, BigDecimal.valueOf(500000).compareTo(savedFullBooking.getPriceDetails().getPaidAmount()));
         assertEquals(0, BigDecimal.ZERO.compareTo(savedFullBooking.getPriceDetails().getRemainingAmount()));
 
@@ -701,38 +703,58 @@ class CustomerPaymentTransactionIntegrationTest {
         );
         assertTrue(replayFullBooking.replayed());
 
-        // Case B: Booking tao voi DEPOSIT_20_PERCENT nhung tao Payment FULL -> chan xac nhan de bao toan idempotency
+        // Case B: Booking tao voi DEPOSIT_20_PERCENT nhung chon FULL_PAYMENT
         String depositBookingId = createDefaultBooking("bk-it-10-dep").booking().bookingId();
-        var mismatchPayment = paymentTransactionService.createPayment(
+        var fullPaymentFromDeposit = paymentTransactionService.createPayment(
                 CUSTOMER_TOKEN,
                 depositBookingId,
                 "pay-it-10-mismatch",
                 new CreateCustomerPaymentRequest("FULL_PAYMENT")
         );
+        String paymentId = fullPaymentFromDeposit.payment().paymentId();
 
-        AppException blockedEx = assertThrows(
-                AppException.class,
-                () -> paymentTransactionService.confirmVerifiedPayment(
-                        new TrustedPaymentConfirmation(
-                                mismatchPayment.payment().paymentId(),
-                                "TRUSTED_PROVIDER",
-                                "TXN-IT-10-BLK",
-                                "EVT-IT-10-BLK",
-                                BigDecimal.valueOf(1000000),
-                                "VND",
-                                Instant.now()
-                        )
+        var simulated = paymentTransactionService.simulatePayment(CUSTOMER_TOKEN, paymentId);
+        assertEquals("PAID", simulated.status());
+        assertEquals("DEMO", simulated.provider());
+        assertEquals("DEMO-TXN-" + paymentId, simulated.transactionCode());
+        assertNotNull(simulated.paidAt());
+
+        Booking savedBooking = bookingRepository.findById(depositBookingId).orElseThrow();
+        assertEquals("CONFIRMED", savedBooking.getStatus());
+        assertEquals("PAID", savedBooking.getPaymentStatus());
+        assertEquals("DEPOSIT_20_PERCENT", savedBooking.getInitialPaymentOption());
+        assertEquals("FULL_PAYMENT", savedBooking.getPaymentOption());
+        assertEquals(0, BigDecimal.valueOf(1000000).compareTo(savedBooking.getPriceDetails().getPaidAmount()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(savedBooking.getPriceDetails().getRemainingAmount()));
+        assertNull(savedBooking.getHoldExpiresAt());
+
+        List<BookingSlot> bookedSlots = bookingSlotRepository.findByBookingId(depositBookingId);
+        assertEquals(2, bookedSlots.size());
+        assertTrue(bookedSlots.stream().allMatch(s -> "BOOKED".equals(s.getStatus()) && s.getExpiresAt() == null));
+
+        // Replay request tao booking ban dau phai thanh cong
+        var replay = createDefaultBooking("bk-it-10-dep");
+        assertTrue(replay.replayed());
+        assertEquals(depositBookingId, replay.booking().bookingId());
+        assertEquals("CONFIRMED", replay.booking().status());
+
+        // Cung key nhung sua hinh thuc trong request goc phai bi tu choi
+        AppException conflict = assertThrows(AppException.class, () -> reservationService.createBooking(
+                CUSTOMER_TOKEN,
+                "bk-it-10-dep",
+                new CreateCustomerBookingRequest(
+                        COURT_ID,
+                        List.of(
+                                new BookingItemRequest(date.toString(), dateTime("08:00"), dateTime("09:00")),
+                                new BookingItemRequest(date.toString(), dateTime("09:00"), dateTime("10:00"))
+                        ),
+                        "FULL_PAYMENT",
+                        "Payment integration test"
                 )
-        );
-        assertEquals(HttpStatus.CONFLICT, blockedEx.getStatus());
-        assertEquals("PAYMENT_OPTION_CONFIRMATION_BLOCKED", blockedEx.getErrorCode());
-
-        // Khong lam hong du lieu booking/payment/slots
-        Booking unchangedBooking = bookingRepository.findById(depositBookingId).orElseThrow();
-        assertEquals("PENDING_PAYMENT", unchangedBooking.getStatus());
-        assertEquals("UNPAID", unchangedBooking.getPaymentStatus());
-        assertEquals("DEPOSIT_20_PERCENT", unchangedBooking.getPaymentOption());
-        assertEquals("PENDING", paymentRepository.findById(mismatchPayment.payment().paymentId()).orElseThrow().getStatus());
+        ));
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatus());
+        assertEquals("IDEMPOTENCY_KEY_CONFLICT", conflict.getErrorCode());
+        assertEquals(1, paymentRepository.findByBookingIdOrderByCreatedAtDesc(depositBookingId).size());
     }
 
     // IT11: Rollback da collection (payments, bookings, booking_slots) khi confirmVerifiedPayment that bai giua chung
@@ -868,6 +890,144 @@ class CustomerPaymentTransactionIntegrationTest {
                         )
                 )
         ).getErrorCode());
+    }
+
+    // IT13: Thanh toan mo phong dat coc, kiem tra quyen va replay
+    @Test
+    void testSimulateDepositPayment() {
+        String bookingId = createDefaultBooking("bk-demo-deposit").booking().bookingId();
+        var created = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN,
+                bookingId,
+                "pay-demo-deposit",
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+        );
+        String paymentId = created.payment().paymentId();
+
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(AppException.class,
+                () -> paymentTransactionService.simulatePayment(OTHER_TOKEN, paymentId)).getStatus());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(AppException.class,
+                () -> paymentTransactionService.simulatePayment(OWNER_TOKEN, paymentId)).getStatus());
+        assertEquals("PENDING", paymentRepository.findById(paymentId).orElseThrow().getStatus());
+
+        var result = paymentTransactionService.simulatePayment(CUSTOMER_TOKEN, paymentId);
+        assertEquals("PAID", result.status());
+        assertEquals("DEMO", result.provider());
+        assertEquals("DEMO-TXN-" + paymentId, result.transactionCode());
+        assertNotNull(result.paidAt());
+
+        Payment savedPayment = paymentRepository.findById(paymentId).orElseThrow();
+        assertEquals("DEMO-EVENT-" + paymentId, savedPayment.getProviderEventId());
+        assertEquals(0, BigDecimal.valueOf(200000).compareTo(savedPayment.getAmount()));
+
+        Booking booking = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals("CONFIRMED", booking.getStatus());
+        assertEquals("DEPOSIT_PAID", booking.getPaymentStatus());
+        assertEquals("DEPOSIT_20_PERCENT", booking.getInitialPaymentOption());
+        assertEquals("DEPOSIT_20_PERCENT", booking.getPaymentOption());
+        assertEquals(0, BigDecimal.valueOf(200000).compareTo(booking.getPriceDetails().getPaidAmount()));
+        assertEquals(0, BigDecimal.valueOf(800000).compareTo(booking.getPriceDetails().getRemainingAmount()));
+        assertNull(booking.getHoldExpiresAt());
+
+        List<BookingSlot> slots = bookingSlotRepository.findByBookingId(bookingId);
+        assertEquals(2, slots.size());
+        assertTrue(slots.stream().allMatch(s -> "BOOKED".equals(s.getStatus()) && s.getExpiresAt() == null));
+
+        var replay = paymentTransactionService.simulatePayment(CUSTOMER_TOKEN, paymentId);
+        assertEquals(paymentId, replay.paymentId());
+        assertEquals("PAID", replay.status());
+        assertEquals(result.transactionCode(), replay.transactionCode());
+        assertEquals(1, paymentRepository.findByBookingIdOrderByCreatedAtDesc(bookingId).size());
+        Booking afterReplay = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals(0, BigDecimal.valueOf(200000).compareTo(afterReplay.getPriceDetails().getPaidAmount()));
+    }
+
+    // IT14: Demo het han khong thu tien va khong tao yeu cau hoan tien gia
+    @Test
+    void testSimulatePaymentRejectsExpiredHold() {
+        String bookingId = createDefaultBooking("bk-demo-expired").booking().bookingId();
+        var created = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN, bookingId, "pay-demo-expired",
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+        );
+        String paymentId = created.payment().paymentId();
+        Instant expiredAt = Instant.now().minusSeconds(60);
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(bookingId)),
+                new Update().set("holdExpiresAt", expiredAt), Booking.class
+        );
+        mongoTemplate.updateMulti(
+                Query.query(Criteria.where("bookingId").is(bookingId)),
+                new Update().set("expiresAt", expiredAt), BookingSlot.class
+        );
+
+        AppException ex = assertThrows(AppException.class,
+                () -> paymentTransactionService.simulatePayment(CUSTOMER_TOKEN, paymentId));
+        assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+        Payment payment = paymentRepository.findById(paymentId).orElseThrow();
+        assertEquals("PENDING", payment.getStatus());
+        assertNull(payment.getPaidAt());
+        assertNull(payment.getProviderEventId());
+        Booking booking = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals("PENDING_PAYMENT", booking.getStatus());
+        assertEquals("UNPAID", booking.getPaymentStatus());
+        assertEquals(0, BigDecimal.ZERO.compareTo(booking.getPriceDetails().getPaidAmount()));
+        List<BookingSlot> slots = bookingSlotRepository.findByBookingId(bookingId);
+        assertEquals(2, slots.size());
+        assertTrue(slots.stream().allMatch(s -> "HOLD".equals(s.getStatus())));
+    }
+
+    // IT15: Hai yeu cau xac nhan demo dong thoi khong cong tien hai lan
+    @Test
+    void testConcurrentSimulatePayment() throws Exception {
+        String bookingId = createDefaultBooking("bk-demo-concurrent").booking().bookingId();
+        var created = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN, bookingId, "pay-demo-concurrent",
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
+        );
+        String paymentId = created.payment().paymentId();
+        List<Object> results = runConcurrently(
+                () -> paymentTransactionService.simulatePayment(CUSTOMER_TOKEN, paymentId),
+                () -> paymentTransactionService.simulatePayment(CUSTOMER_TOKEN, paymentId)
+        );
+        for (Object result : results) {
+            assertInstanceOf(CustomerPaymentResponse.class, result);
+            var paymentResponse = (CustomerPaymentResponse) result;
+            assertEquals(paymentId, paymentResponse.paymentId());
+            assertEquals("PAID", paymentResponse.status());
+        }
+        assertEquals(1, paymentRepository.findByBookingIdOrderByCreatedAtDesc(bookingId).size());
+        Booking booking = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals("CONFIRMED", booking.getStatus());
+        assertEquals("DEPOSIT_PAID", booking.getPaymentStatus());
+        assertEquals(0, BigDecimal.valueOf(200000).compareTo(booking.getPriceDetails().getPaidAmount()));
+        assertEquals(0, BigDecimal.valueOf(800000).compareTo(booking.getPriceDetails().getRemainingAmount()));
+        List<BookingSlot> slots = bookingSlotRepository.findByBookingId(bookingId);
+        assertEquals(2, slots.size());
+        assertTrue(slots.stream().allMatch(s -> "BOOKED".equals(s.getStatus()) && s.getExpiresAt() == null));
+    }
+
+    // IT16: Booking cu chua co initialPaymentOption duoc bao toan khi xac nhan
+    @Test
+    void testSimulateLegacyBookingPreservesInitialPaymentOption() {
+        String bookingId = createDefaultBooking("bk-demo-legacy").booking().bookingId();
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(bookingId)),
+                new Update().unset("initialPaymentOption"), Booking.class
+        );
+        assertNull(bookingRepository.findById(bookingId).orElseThrow().getInitialPaymentOption());
+        assertTrue(createDefaultBooking("bk-demo-legacy").replayed());
+        var created = paymentTransactionService.createPayment(
+                CUSTOMER_TOKEN, bookingId, "pay-demo-legacy",
+                new CreateCustomerPaymentRequest("FULL_PAYMENT")
+        );
+        var result = paymentTransactionService.simulatePayment(CUSTOMER_TOKEN, created.payment().paymentId());
+        assertEquals("PAID", result.status());
+        Booking booking = bookingRepository.findById(bookingId).orElseThrow();
+        assertEquals("DEPOSIT_20_PERCENT", booking.getInitialPaymentOption());
+        assertEquals("FULL_PAYMENT", booking.getPaymentOption());
+        assertEquals("CONFIRMED", booking.getStatus());
+        assertTrue(createDefaultBooking("bk-demo-legacy").replayed());
     }
 
     private List<Object> runConcurrently(Callable<?> task1, Callable<?> task2) throws Exception {
