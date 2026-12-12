@@ -26,6 +26,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -52,6 +53,9 @@ public class CustomerBookingReservationService {
     private static final ZoneId ZONE =
             ZoneId.of("Asia/Ho_Chi_Minh");
 
+    private static final BigDecimal DEPOSIT_RATE =
+            new BigDecimal("0.20");
+
     // DTO thong tin gia tra ve Frontend
     public record BookingPriceView(
             BigDecimal originalAmount,
@@ -60,6 +64,13 @@ public class CustomerBookingReservationService {
             BigDecimal paidAmount,
             BigDecimal remainingAmount,
             String currency
+    ) {}
+
+    // DTO ket qua kiem tra dieu kien thanh toan lan dau
+    public record PaymentEligibility(
+            boolean eligible,
+            String ineligibleCode,
+            String ineligibleReason
     ) {}
 
     // DTO ket qua tao booking
@@ -74,17 +85,34 @@ public class CustomerBookingReservationService {
             String status,
             String paymentStatus,
             Instant holdExpiresAt,
-            Instant cancellationDeadline
+            Instant cancellationDeadline,
+            boolean paymentEligible,
+            String paymentIneligibleReason,
+            String paymentIneligibleCode,
+            Instant serverTime
     ) {}
 
     public record CreationResult(
             BookingView booking,
             boolean replayed
     ) {}
+
     // Lay chi tiet booking cua khach hang dang dang nhap
     public BookingView getMyBooking(
             String authorizationHeader,
             String bookingId
+    ) {
+        return getMyBooking(
+                authorizationHeader,
+                bookingId,
+                Instant.now()
+        );
+    }
+
+    BookingView getMyBooking(
+            String authorizationHeader,
+            String bookingId,
+            Instant now
     ) {
         User customer =
                 authHelper.authenticateCustomer(authorizationHeader);
@@ -124,7 +152,8 @@ public class CustomerBookingReservationService {
             );
         }
 
-        return toView(booking);
+        Instant effectiveNow = now != null ? now : Instant.now();
+        return toView(booking, effectiveNow);
     }
     // Tao booking va giu cho
     public CreationResult createBooking(
@@ -608,13 +637,180 @@ public class CustomerBookingReservationService {
         }
     }
 
-    // Chuyen Model thanh DTO tra ve
-    private BookingView toView(Booking booking) {
+    // Kiem tra dieu kien bat dau thanh toan lan dau theo du lieu booking va gio he thong
+    PaymentEligibility evaluatePaymentEligibility(
+            Booking booking,
+            Instant now
+    ) {
+        Instant current = now != null ? now : Instant.now();
+
+        String status = booking.getStatus();
+        if ("CONFIRMED".equals(status)) {
+            return ineligible(
+                    "BOOKING_ALREADY_CONFIRMED",
+                    "Đơn đặt sân đã được xác nhận, không thể bắt đầu thanh toán lại."
+            );
+        }
+        if ("CANCELLED".equals(status)) {
+            return ineligible(
+                    "BOOKING_CANCELLED",
+                    "Đơn đặt sân đã bị hủy."
+            );
+        }
+        if ("EXPIRED".equals(status)) {
+            return ineligible(
+                    "BOOKING_EXPIRED",
+                    "Đơn đặt sân đã hết hạn giữ chỗ."
+            );
+        }
+        if ("COMPLETED".equals(status)) {
+            return ineligible(
+                    "BOOKING_COMPLETED",
+                    "Đơn đặt sân đã hoàn thành."
+            );
+        }
+        if (!"PENDING_PAYMENT".equals(status)) {
+            return ineligible(
+                    "BOOKING_STATUS_NOT_ELIGIBLE",
+                    "Trạng thái đơn đặt sân không hợp lệ để thanh toán."
+            );
+        }
+
+        if (!"UNPAID".equals(booking.getPaymentStatus())) {
+            return ineligible(
+                    "PAYMENT_STATUS_NOT_ELIGIBLE",
+                    "Trạng thái thanh toán của đơn không cho phép bắt đầu thanh toán lần đầu."
+            );
+        }
+
+        if (booking.getHoldExpiresAt() == null) {
+            return ineligible(
+                    "HOLD_EXPIRY_MISSING",
+                    "Đơn đặt sân không có thông tin thời hạn giữ chỗ."
+            );
+        }
+
+        if (!booking.getHoldExpiresAt().isAfter(current)) {
+            return ineligible(
+                    "HOLD_EXPIRED",
+                    "Thời hạn giữ chỗ đã hết."
+            );
+        }
+
+        List<BookingItem> items = booking.getItems();
+        if (items == null || items.isEmpty()) {
+            return ineligible(
+                    "INVALID_BOOKING_ITEMS",
+                    "Đơn đặt sân không có khung giờ hợp lệ."
+            );
+        }
+
+        for (BookingItem item : items) {
+            if (!isValidBookingItem(item)) {
+                return ineligible(
+                        "INVALID_BOOKING_ITEMS",
+                        "Danh sách khung giờ của đơn đặt sân không hợp lệ."
+                );
+            }
+        }
+
+        for (BookingItem item : items) {
+            if (!item.getStartAt().isAfter(current)) {
+                return ineligible(
+                        "SLOT_ALREADY_STARTED",
+                        "Một hoặc nhiều khung giờ đã bắt đầu hoặc đã qua."
+                );
+            }
+        }
 
         PriceDetails price = booking.getPriceDetails();
+        if (price == null) {
+            return ineligible(
+                    "INVALID_PRICE_DETAILS",
+                    "Đơn đặt sân thiếu thông tin chi tiết giá."
+            );
+        }
 
-        BookingPriceView priceView =
-                new BookingPriceView(
+        if (!"VND".equals(price.getCurrency())) {
+            return ineligible(
+                    "INVALID_CURRENCY",
+                    "Đơn vị tiền tệ của đơn đặt sân không hợp lệ."
+            );
+        }
+
+        BigDecimal totalAmount = price.getOriginalAmount();
+        if (totalAmount == null || totalAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            return ineligible(
+                    "INVALID_TOTAL_AMOUNT",
+                    "Tổng tiền của đơn đặt sân phải lớn hơn 0."
+            );
+        }
+
+        BigDecimal expectedDeposit = totalAmount
+                .multiply(DEPOSIT_RATE)
+                .setScale(0, RoundingMode.HALF_UP);
+        BigDecimal depositRequired = price.getDepositRequired();
+        if (depositRequired == null
+                || depositRequired.compareTo(BigDecimal.ZERO) <= 0
+                || depositRequired.compareTo(expectedDeposit) != 0) {
+            return ineligible(
+                    "INVALID_DEPOSIT_AMOUNT",
+                    "Số tiền đặt cọc không hợp lệ."
+            );
+        }
+
+        BigDecimal paidAmount = price.getPaidAmount();
+        BigDecimal remainingAmount = price.getRemainingAmount();
+        if (paidAmount == null
+                || paidAmount.compareTo(BigDecimal.ZERO) != 0
+                || remainingAmount == null
+                || remainingAmount.compareTo(totalAmount) != 0) {
+            return ineligible(
+                    "INCONSISTENT_PAYMENT_AMOUNTS",
+                    "Số tiền đã thanh toán và số tiền còn lại không nhất quán."
+            );
+        }
+
+        return new PaymentEligibility(true, null, null);
+    }
+
+    private boolean isValidBookingItem(BookingItem item) {
+        if (item == null
+                || item.getBookingDate() == null
+                || item.getBookingDate().isBlank()
+                || item.getStartAt() == null
+                || item.getEndAt() == null
+                || !item.getStartAt().isBefore(item.getEndAt())) {
+            return false;
+        }
+        if (item.getDurationMinutes() != null && item.getDurationMinutes() <= 0) {
+            return false;
+        }
+        if (item.getUnitPrice() != null && item.getUnitPrice().compareTo(BigDecimal.ZERO) <= 0) {
+            return false;
+        }
+        if (item.getAmount() != null && item.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
+            return false;
+        }
+        return true;
+    }
+
+    private PaymentEligibility ineligible(String code, String reason) {
+        return new PaymentEligibility(false, code, reason);
+    }
+
+    // Chuyen Model thanh DTO tra ve
+    private BookingView toView(Booking booking) {
+        return toView(booking, Instant.now());
+    }
+
+    private BookingView toView(Booking booking, Instant serverTime) {
+        Instant effectiveNow = serverTime != null ? serverTime : Instant.now();
+        PriceDetails price = booking.getPriceDetails();
+
+        BookingPriceView priceView = price == null
+                ? null
+                : new BookingPriceView(
                         price.getOriginalAmount(),
                         price.getOriginalAmount(),
                         price.getDepositRequired(),
@@ -622,6 +818,9 @@ public class CustomerBookingReservationService {
                         price.getRemainingAmount(),
                         price.getCurrency()
                 );
+
+        PaymentEligibility eligibility =
+                evaluatePaymentEligibility(booking, effectiveNow);
 
         return new BookingView(
                 booking.getId(),
@@ -634,7 +833,11 @@ public class CustomerBookingReservationService {
                 booking.getStatus(),
                 booking.getPaymentStatus(),
                 booking.getHoldExpiresAt(),
-                booking.getCancellationDeadline()
+                booking.getCancellationDeadline(),
+                eligibility.eligible(),
+                eligibility.ineligibleReason(),
+                eligibility.ineligibleCode(),
+                effectiveNow
         );
     }
 

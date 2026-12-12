@@ -574,5 +574,268 @@ void testGetBookingNotFound() {
     );
 }
 
+// UT05: Booking hop le, con thoi han giu cho va giu nguyen cac field cu cua BookingView
+@Test
+void testGetMyBookingEligibleAndPreservesLegacyFields() throws Exception {
+    Booking booking = existingBooking();
+    Instant fixedNow = booking.getCreatedAt().plusSeconds(60);
+
+    when(mongoTemplate.findById(booking.getId(), Booking.class))
+            .thenReturn(booking);
+
+    var result = service.getMyBooking(TOKEN, booking.getId(), fixedNow);
+
+    assertTrue(result.paymentEligible());
+    assertNull(result.paymentIneligibleCode());
+    assertNull(result.paymentIneligibleReason());
+    assertEquals(fixedNow, result.serverTime());
+
+    assertEquals(booking.getId(), result.bookingId());
+    assertEquals(booking.getBookingCode(), result.bookingCode());
+    assertEquals(booking.getCourtId(), result.courtId());
+    assertEquals(booking.getItems(), result.items());
+    assertEquals(booking.getTotalDurationMinutes(), result.totalDurationMinutes());
+    assertEquals(booking.getPaymentOption(), result.paymentOption());
+    assertEquals("PENDING_PAYMENT", result.status());
+    assertEquals("UNPAID", result.paymentStatus());
+    assertEquals(booking.getHoldExpiresAt(), result.holdExpiresAt());
+    assertEquals(booking.getCancellationDeadline(), result.cancellationDeadline());
+    assertNotNull(result.priceDetails());
+    assertEquals(BigDecimal.valueOf(150000), result.priceDetails().originalAmount());
+    assertEquals(BigDecimal.valueOf(150000), result.priceDetails().totalAmount());
+    assertEquals(BigDecimal.valueOf(30000), result.priceDetails().depositRequired());
+    assertEquals(BigDecimal.ZERO, result.priceDetails().paidAmount());
+    assertEquals(BigDecimal.valueOf(150000), result.priceDetails().remainingAmount());
+    assertEquals("VND", result.priceDetails().currency());
+
+    verify(mongoTemplate, only()).findById(booking.getId(), Booking.class);
+}
+
+// UT06: Booking HOLD da het han va tai dung ranh gioi holdExpiresAt == now
+@Test
+void testGetMyBookingHoldExpiredAndExactBoundary() throws Exception {
+    Booking booking = existingBooking();
+    Instant boundary = booking.getHoldExpiresAt();
+
+    when(mongoTemplate.findById(booking.getId(), Booking.class))
+            .thenReturn(booking);
+
+    var atBoundary = service.getMyBooking(TOKEN, booking.getId(), boundary);
+    assertFalse(atBoundary.paymentEligible());
+    assertEquals("HOLD_EXPIRED", atBoundary.paymentIneligibleCode());
+    assertEquals("Thời hạn giữ chỗ đã hết.", atBoundary.paymentIneligibleReason());
+    assertEquals(boundary, atBoundary.serverTime());
+    assertEquals(booking.getId(), atBoundary.bookingId());
+
+    var afterExpiry = service.getMyBooking(TOKEN, booking.getId(), boundary.plusSeconds(1));
+    assertFalse(afterExpiry.paymentEligible());
+    assertEquals("HOLD_EXPIRED", afterExpiry.paymentIneligibleCode());
+}
+
+// UT07: holdExpiresAt null
+@Test
+void testGetMyBookingHoldExpiresAtNull() throws Exception {
+    Booking booking = existingBooking();
+    booking.setHoldExpiresAt(null);
+
+    when(mongoTemplate.findById(booking.getId(), Booking.class))
+            .thenReturn(booking);
+
+    var result = service.getMyBooking(TOKEN, booking.getId(), booking.getCreatedAt());
+
+    assertFalse(result.paymentEligible());
+    assertEquals("HOLD_EXPIRY_MISSING", result.paymentIneligibleCode());
+    assertNotNull(result.paymentIneligibleReason());
+    assertEquals(booking.getId(), result.bookingId());
+}
+
+// UT08: Booking da CONFIRMED, CANCELLED, EXPIRED, COMPLETED
+@Test
+void testGetMyBookingNonPendingStatuses() throws Exception {
+    record StatusExpectation(String status, String paymentStatus, String expectedCode) {}
+    List<StatusExpectation> cases = List.of(
+            new StatusExpectation("CONFIRMED", "DEPOSIT_PAID", "BOOKING_ALREADY_CONFIRMED"),
+            new StatusExpectation("CANCELLED", "REFUNDED", "BOOKING_CANCELLED"),
+            new StatusExpectation("EXPIRED", "UNPAID", "BOOKING_EXPIRED"),
+            new StatusExpectation("COMPLETED", "PAID", "BOOKING_COMPLETED")
+    );
+
+    for (StatusExpectation testCase : cases) {
+        Booking booking = existingBooking();
+        booking.setStatus(testCase.status());
+        booking.setPaymentStatus(testCase.paymentStatus());
+
+        when(mongoTemplate.findById(booking.getId(), Booking.class))
+                .thenReturn(booking);
+
+        var result = service.getMyBooking(TOKEN, booking.getId(), booking.getCreatedAt());
+
+        assertFalse(result.paymentEligible());
+        assertEquals(testCase.expectedCode(), result.paymentIneligibleCode());
+        assertNotNull(result.paymentIneligibleReason());
+        assertEquals(testCase.status(), result.status());
+        assertEquals(booking.getBookingCode(), result.bookingCode());
+    }
+}
+
+// UT09: Payment status khong phai UNPAID
+@Test
+void testGetMyBookingPaymentStatusNotUnpaid() throws Exception {
+    for (String paymentStatus : List.of("DEPOSIT_PAID", "PAID", "PAYMENT_FAILED")) {
+        Booking booking = existingBooking();
+        booking.setPaymentStatus(paymentStatus);
+
+        when(mongoTemplate.findById(booking.getId(), Booking.class))
+                .thenReturn(booking);
+
+        var result = service.getMyBooking(TOKEN, booking.getId(), booking.getCreatedAt());
+
+        assertFalse(result.paymentEligible());
+        assertEquals("PAYMENT_STATUS_NOT_ELIGIBLE", result.paymentIneligibleCode());
+        assertNotNull(result.paymentIneligibleReason());
+    }
+}
+
+// UT10: Tong tien bang 0, am hoac thieu priceDetails
+@Test
+void testGetMyBookingInvalidTotalAmount() throws Exception {
+    for (BigDecimal invalidTotal : List.of(BigDecimal.ZERO, BigDecimal.valueOf(-50000))) {
+        Booking booking = existingBooking();
+        booking.getPriceDetails().setOriginalAmount(invalidTotal);
+        booking.getPriceDetails().setRemainingAmount(invalidTotal);
+
+        when(mongoTemplate.findById(booking.getId(), Booking.class))
+                .thenReturn(booking);
+
+        var result = service.getMyBooking(TOKEN, booking.getId(), booking.getCreatedAt());
+
+        assertFalse(result.paymentEligible());
+        assertEquals("INVALID_TOTAL_AMOUNT", result.paymentIneligibleCode());
+    }
+
+    Booking missingPrice = existingBooking();
+    missingPrice.setPriceDetails(null);
+    when(mongoTemplate.findById(missingPrice.getId(), Booking.class))
+            .thenReturn(missingPrice);
+
+    var missingResult = service.getMyBooking(TOKEN, missingPrice.getId(), missingPrice.getCreatedAt());
+    assertFalse(missingResult.paymentEligible());
+    assertEquals("INVALID_PRICE_DETAILS", missingResult.paymentIneligibleCode());
+    assertNull(missingResult.priceDetails());
+}
+
+// UT11: Tien coc khong hop le va kiem tra quy tac HALF_UP
+@Test
+void testGetMyBookingInvalidDepositAndHalfUpRounding() throws Exception {
+    Booking mismatchedDeposit = existingBooking();
+    mismatchedDeposit.getPriceDetails().setDepositRequired(BigDecimal.valueOf(25000));
+
+    when(mongoTemplate.findById(mismatchedDeposit.getId(), Booking.class))
+            .thenReturn(mismatchedDeposit);
+
+    var invalidResult = service.getMyBooking(
+            TOKEN,
+            mismatchedDeposit.getId(),
+            mismatchedDeposit.getCreatedAt()
+    );
+    assertFalse(invalidResult.paymentEligible());
+    assertEquals("INVALID_DEPOSIT_AMOUNT", invalidResult.paymentIneligibleCode());
+
+    // 123458 * 20% = 24691.6 -> HALF_UP = 24692
+    Booking roundedBooking = existingBooking();
+    roundedBooking.getPriceDetails().setOriginalAmount(BigDecimal.valueOf(123458));
+    roundedBooking.getPriceDetails().setDepositRequired(BigDecimal.valueOf(24692));
+    roundedBooking.getPriceDetails().setRemainingAmount(BigDecimal.valueOf(123458));
+
+    when(mongoTemplate.findById(roundedBooking.getId(), Booking.class))
+            .thenReturn(roundedBooking);
+
+    var validRounded = service.getMyBooking(
+            TOKEN,
+            roundedBooking.getId(),
+            roundedBooking.getCreatedAt()
+    );
+    assertTrue(validRounded.paymentEligible());
+    assertNull(validRounded.paymentIneligibleCode());
+}
+
+// UT12: paidAmount hoac remainingAmount khong nhat quan hoac sai currency
+@Test
+void testGetMyBookingInconsistentAmountsAndCurrency() throws Exception {
+    Booking paidNonZero = existingBooking();
+    paidNonZero.getPriceDetails().setPaidAmount(BigDecimal.valueOf(10000));
+
+    when(mongoTemplate.findById(paidNonZero.getId(), Booking.class))
+            .thenReturn(paidNonZero);
+
+    var paidResult = service.getMyBooking(TOKEN, paidNonZero.getId(), paidNonZero.getCreatedAt());
+    assertFalse(paidResult.paymentEligible());
+    assertEquals("INCONSISTENT_PAYMENT_AMOUNTS", paidResult.paymentIneligibleCode());
+
+    Booking wrongRemaining = existingBooking();
+    wrongRemaining.getPriceDetails().setRemainingAmount(BigDecimal.valueOf(120000));
+
+    when(mongoTemplate.findById(wrongRemaining.getId(), Booking.class))
+            .thenReturn(wrongRemaining);
+
+    var remainingResult = service.getMyBooking(TOKEN, wrongRemaining.getId(), wrongRemaining.getCreatedAt());
+    assertFalse(remainingResult.paymentEligible());
+    assertEquals("INCONSISTENT_PAYMENT_AMOUNTS", remainingResult.paymentIneligibleCode());
+
+    Booking wrongCurrency = existingBooking();
+    wrongCurrency.getPriceDetails().setCurrency("USD");
+
+    when(mongoTemplate.findById(wrongCurrency.getId(), Booking.class))
+            .thenReturn(wrongCurrency);
+
+    var currencyResult = service.getMyBooking(TOKEN, wrongCurrency.getId(), wrongCurrency.getCreatedAt());
+    assertFalse(currencyResult.paymentEligible());
+    assertEquals("INVALID_CURRENCY", currencyResult.paymentIneligibleCode());
+}
+
+// UT13: Booking khong co items hop le
+@Test
+void testGetMyBookingInvalidItems() throws Exception {
+    Booking emptyItems = existingBooking();
+    emptyItems.setItems(List.of());
+
+    when(mongoTemplate.findById(emptyItems.getId(), Booking.class))
+            .thenReturn(emptyItems);
+
+    var emptyResult = service.getMyBooking(TOKEN, emptyItems.getId(), emptyItems.getCreatedAt());
+    assertFalse(emptyResult.paymentEligible());
+    assertEquals("INVALID_BOOKING_ITEMS", emptyResult.paymentIneligibleCode());
+
+    Booking badRange = existingBooking();
+    Instant start = badRange.getItems().get(0).getStartAt();
+    badRange.getItems().get(0).setEndAt(start);
+
+    when(mongoTemplate.findById(badRange.getId(), Booking.class))
+            .thenReturn(badRange);
+
+    var rangeResult = service.getMyBooking(TOKEN, badRange.getId(), badRange.getCreatedAt());
+    assertFalse(rangeResult.paymentEligible());
+    assertEquals("INVALID_BOOKING_ITEMS", rangeResult.paymentIneligibleCode());
+}
+
+// UT14: Khung gio da bat dau hoac da qua
+@Test
+void testGetMyBookingSlotAlreadyStarted() throws Exception {
+    Booking booking = existingBooking();
+    Instant slotStart = booking.getItems().get(0).getStartAt();
+    booking.setHoldExpiresAt(slotStart.plusSeconds(1800));
+
+    when(mongoTemplate.findById(booking.getId(), Booking.class))
+            .thenReturn(booking);
+
+    var atStart = service.getMyBooking(TOKEN, booking.getId(), slotStart);
+    assertFalse(atStart.paymentEligible());
+    assertEquals("SLOT_ALREADY_STARTED", atStart.paymentIneligibleCode());
+
+    var afterStart = service.getMyBooking(TOKEN, booking.getId(), slotStart.plusSeconds(300));
+    assertFalse(afterStart.paymentEligible());
+    assertEquals("SLOT_ALREADY_STARTED", afterStart.paymentIneligibleCode());
+}
+
 }
 
