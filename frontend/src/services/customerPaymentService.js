@@ -39,6 +39,39 @@ export const clearPaymentAttempt = (scope) => {
 };
 
 export const customerPaymentService = {
+
+// Thanh toan mo phong phan tien con lai
+payRemaining: async (bookingId) => {
+  const response = await apiRequest(
+    `/bookings/${encodeURIComponent(bookingId)}/pay-remaining`,
+    {
+      method: 'POST'
+    }
+  );
+
+  const payment = response?.data;
+
+  if (
+    response?.success !== true ||
+    !isValidPaymentRecord(payment, bookingId) ||
+    payment.paymentType !== 'REMAINING' ||
+    payment.status !== 'PAID' ||
+    payment.provider !== 'DEMO' ||
+    payment.projectedRemainingAmount == null ||
+    Number(payment.projectedRemainingAmount) !== 0
+  ) {
+    throw new ApiClientError(
+      'Chưa thể xác nhận kết quả thanh toán phần còn lại.',
+      {
+        status: 502,
+        errorCode: 'UNCERTAIN_PAYMENT_RESULT'
+      }
+    );
+  }
+
+  return payment;
+},
+
   // Thanh toan mo phong
   simulatePayment: async (paymentId, bookingId) => {
     const response = await apiRequest(

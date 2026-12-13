@@ -1,5 +1,6 @@
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
+import { Modal } from '../../components/ui/Modal.jsx';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { customerBookingService } from '../../services/customerBookingService.js';
@@ -83,6 +84,17 @@ export function BookingDetailPage() {
 
   const [result, setResult] = useState(null);
   const [retry, setRetry] = useState(0);
+  const [remainingModal, setRemainingModal] = useState(null);
+const [submittingRemaining, setSubmittingRemaining] = useState(false);
+const [paymentNotice, setPaymentNotice] = useState(null);
+
+const remainingLock = useRef(false);
+
+const paymentScope = JSON.stringify([user?.id, id]);
+
+const demoEnabled =
+  import.meta.env.DEV &&
+  import.meta.env.VITE_PAYMENT_DEMO_ENABLED === 'true';
 
   const canLoad =
     !authLoading &&
@@ -258,6 +270,81 @@ export function BookingDetailPage() {
     booking.paymentStatus === 'DEPOSIT_PAID' &&
     Number(price?.remainingAmount) > 0;
 
+// Kiem tra da co giao dich dat coc DEMO hop le
+const hasDemoDeposit = payments.some(payment =>
+  payment.paymentType === 'DEPOSIT' &&
+  payment.status === 'PAID' &&
+  payment.provider === 'DEMO' &&
+  payment.currency === 'VND' &&
+  payment.amount != null &&
+  Number(payment.amount) === Number(price?.depositRequired)
+);
+
+const hasBlockingPayment = payments.some(payment =>
+  payment.status === 'PENDING' ||
+  payment.status === 'REFUND_PENDING' ||
+  (
+    payment.paymentType === 'REMAINING' &&
+    payment.status === 'PAID'
+  )
+);
+
+const canSimulateRemaining =
+  canPayRemaining &&
+  booking.paymentOption === 'DEPOSIT_20_PERCENT' &&
+  demoEnabled &&
+  hasDemoDeposit &&
+  !hasBlockingPayment &&
+  !paymentsError;
+
+// Xu ly thanh toan phan con lai
+const handlePayRemaining = async () => {
+  if (
+    remainingLock.current ||
+    !canSimulateRemaining ||
+    remainingModal !== paymentScope
+  ) {
+    return;
+  }
+
+  remainingLock.current = true;
+
+  setSubmittingRemaining(true);
+  setRemainingModal(null);
+  setPaymentNotice(null);
+
+  try {
+    const payment =
+      await customerPaymentService.payRemaining(
+        booking.bookingId
+      );
+
+    setPaymentNotice({
+      scope: paymentScope,
+      type: 'success',
+      message:
+        `Thanh toán mô phỏng thành công ${displayAmount(payment.amount)}.`
+    });
+
+  } catch (err) {
+    setPaymentNotice({
+      scope: paymentScope,
+      type: 'error',
+      message:
+        (err.message || 'Chưa xác nhận được giao dịch.') +
+        ' Hệ thống sẽ tải lại trạng thái đơn.'
+    });
+
+  } finally {
+    // Lay lai du lieu that tu Backend
+    setRetry(prev => prev + 1);
+
+    remainingLock.current = false;
+    setSubmittingRemaining(false);
+  }
+};
+
+
   return (
     <div>
       {/* Quay lai danh sach */}
@@ -275,6 +362,22 @@ export function BookingDetailPage() {
           Quay lại danh sách đơn đặt sân
         </Link>
       </div>
+
+      {paymentNotice?.scope === paymentScope && (
+        <div
+          role={paymentNotice.type === 'error' ? 'alert' : 'status'}
+          className="card"
+          style={{
+            padding: '16px',
+            marginBottom: '20px',
+            color: paymentNotice.type === 'success'
+              ? 'var(--sb-success)'
+              : 'var(--sb-danger)'
+          }}
+        >
+          {paymentNotice.message}
+        </div>
+      )}
 
       {/* Thong tin chung */}
       <div className="card" style={{
@@ -472,18 +575,34 @@ export function BookingDetailPage() {
                 </Link>
               )}
 
-              {canPayRemaining && (
-                <button
-                  className="btn btn-primary"
-                  disabled
-                  title="Chức năng đang phát triển"
-                >
-                  Thanh toán phần còn lại
-                  {' ('}
-                  {displayAmount(price?.remainingAmount)}
-                  {')'}
-                </button>
-              )}
+              
+                {canSimulateRemaining && (
+                  <button
+                    className="btn btn-primary"
+                    disabled={submittingRemaining}
+                    onClick={() => setRemainingModal(paymentScope)}
+                  >
+                    <CreditCard size={16} />
+
+                    {submittingRemaining
+                      ? 'Đang xử lý thanh toán...'
+                      : `Thanh toán phần còn lại (${displayAmount(price?.remainingAmount)})`}
+                  </button>
+                )}
+
+                {canSimulateRemaining && (
+                  <small>
+                    Thanh toán mô phỏng (DEMO), không phát sinh tiền thật.
+                  </small>
+                )}
+
+                {canPayRemaining && !canSimulateRemaining && (
+                  <small>
+                    Chưa đủ điều kiện thanh toán mô phỏng.
+                    Vui lòng kiểm tra giao dịch hoặc liên hệ chủ sân.
+                  </small>
+                )}
+
 
               {booking.status === 'CONFIRMED' && (
                 <button
@@ -497,8 +616,7 @@ export function BookingDetailPage() {
 
               {booking.status === 'CONFIRMED' && (
                 <small>
-                  Thanh toán phần còn lại và hủy đơn
-                  sẽ được hỗ trợ ở bản cập nhật tiếp theo.
+                  Chức năng hủy đơn đang được phát triển.
                 </small>
               )}
             </div>
@@ -617,9 +735,91 @@ export function BookingDetailPage() {
             </table>
           </div>
         )}
+      
       </div>
+
+      {/* Modal xac nhan thanh toan phan con lai */}
+      <Modal
+        isOpen={
+          remainingModal === paymentScope &&
+          canSimulateRemaining
+        }
+        onClose={() => {
+          if (!submittingRemaining) {
+            setRemainingModal(null);
+          }
+        }}
+        title="Xác nhận thanh toán phần còn lại"
+      >
+        <p>
+          Bạn có muốn thanh toán số tiền còn lại
+          của đơn đặt sân này không?
+        </p>
+
+        <div style={{
+          padding: '16px',
+          margin: '16px 0',
+          backgroundColor: 'var(--sb-background)',
+          borderRadius: '8px'
+        }}>
+          <p>Mã đơn: <strong>{booking.bookingCode}</strong></p>
+
+          <p>
+            Tổng tiền:
+            {' '}
+            {displayAmount(price?.originalAmount)}
+          </p>
+
+          <p>
+            Đã thanh toán:
+            {' '}
+            {displayAmount(price?.paidAmount)}
+          </p>
+
+          <div style={{
+            fontSize: '1.3rem',
+            fontWeight: 700,
+            color: 'var(--sb-primary-700)'
+          }}>
+            Cần thanh toán:
+            {' '}
+            {displayAmount(price?.remainingAmount)}
+          </div>
+        </div>
+
+        <p style={{ fontSize: '0.85rem' }}>
+          Đây là giao dịch mô phỏng phục vụ đồ án.
+          Không phát sinh giao dịch tiền thật.
+        </p>
+
+        <div style={{
+          display: 'flex',
+          justifyContent: 'flex-end',
+          gap: '10px',
+          marginTop: '20px'
+        }}>
+          <button
+            className="btn btn-secondary"
+            disabled={submittingRemaining}
+            onClick={() => setRemainingModal(null)}
+          >
+            Quay lại
+          </button>
+
+          <button
+            className="btn btn-primary"
+            disabled={submittingRemaining}
+            onClick={handlePayRemaining}
+          >
+            {submittingRemaining
+              ? 'Đang xử lý...'
+              : 'Xác nhận thanh toán DEMO'}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }
 
 export default BookingDetailPage;
+
