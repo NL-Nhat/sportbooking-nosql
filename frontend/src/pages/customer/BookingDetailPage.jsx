@@ -87,6 +87,19 @@ export function BookingDetailPage() {
   const [remainingModal, setRemainingModal] = useState(null);
 const [submittingRemaining, setSubmittingRemaining] = useState(false);
 const [paymentNotice, setPaymentNotice] = useState(null);
+const [cancelModal, setCancelModal] = useState(null);
+const [cancelReason, setCancelReason] = useState('');
+const [submittingCancel, setSubmittingCancel] = useState(false);
+
+const [clock, setClock] = useState(() => performance.now());
+
+useEffect(() => {
+  const timer = setInterval(() => {
+    setClock(performance.now());
+  }, 1000);
+
+  return () => clearInterval(timer);
+}, []);
 
 const remainingLock = useRef(false);
 
@@ -118,6 +131,7 @@ const demoEnabled =
       try {
         const booking =
           await customerBookingService.getById(id);
+        const receivedAt = performance.now();
 
         const [court, paymentResult] =
           await Promise.all([
@@ -139,15 +153,16 @@ const demoEnabled =
           ]);
 
         if (active) {
-          setResult({
-            key: requestKey,
-            booking,
-            court,
-            payments: paymentResult.data,
-            paymentsError: paymentResult.error,
-            error: ''
-          });
-        }
+            setResult({
+              key: requestKey,
+              booking,
+              receivedAt,
+              court,
+              payments: paymentResult.data,
+              paymentsError: paymentResult.error,
+              error: ''
+            });
+          }
 
       } catch (err) {
         if (active) {
@@ -296,6 +311,164 @@ const canSimulateRemaining =
   hasDemoDeposit &&
   !hasBlockingPayment &&
   !paymentsError;
+
+// Tinh thoi gian hien tai dua tren gio Backend
+const serverNow =
+  Date.parse(booking.serverTime) +
+  Math.max(0, clock - currentResult.receivedAt);
+
+const deadline = Date.parse(
+  booking.cancellationDeadline
+);
+
+const isWithinCancellationWindow =
+  Number.isFinite(serverNow) &&
+  Number.isFinite(deadline) &&
+  serverNow <= deadline;
+
+// Kiem tra cac khung gio chua bat dau
+const hasNotStarted =
+  items.length > 0 &&
+  items.every(item =>
+    Date.parse(item.startAt) > serverNow
+  );
+
+// Kiem tra trang thai booking
+const isCancellableState =
+  booking.status === 'CONFIRMED' &&
+  ['DEPOSIT_PAID', 'PAID'].includes(
+    booking.paymentStatus
+  );
+
+// Kiem tra lich su thanh toan DEMO
+const paidPayments = payments.filter(
+  payment => payment.status !== 'FAILED'
+);
+
+const allPaymentsAreDemo =
+  paidPayments.length > 0 &&
+  paidPayments.every(payment =>
+    payment.status === 'PAID' &&
+    payment.provider === 'DEMO' &&
+    payment.currency === 'VND' &&
+    ['DEPOSIT', 'FULL', 'REMAINING']
+      .includes(payment.paymentType) &&
+    Number.isFinite(Number(payment.amount)) &&
+    Number(payment.amount) > 0
+  );
+
+const verifiedPaidAmount = paidPayments.reduce(
+  (total, payment) => total + Number(payment.amount),
+  0
+);
+
+const canCancelBooking =
+  demoEnabled &&
+  isCancellableState &&
+  isWithinCancellationWindow &&
+  hasNotStarted &&
+  allPaymentsAreDemo &&
+  !paymentsError &&
+  price?.currency === 'VND' &&
+  Number(price?.paidAmount) > 0 &&
+  verifiedPaidAmount === Number(price?.paidAmount);
+
+const isMutating =
+  submittingRemaining || submittingCancel;
+
+// Tong so tien da duoc hoan
+const refundedAmount = payments
+  .filter(payment =>
+    payment.paymentType === 'REFUND' &&
+    payment.status === 'REFUNDED'
+  )
+  .reduce(
+    (total, payment) =>
+      total + Number(payment.amount),
+    0
+  );
+
+
+// Xu ly huy don va hoan tien DEMO
+const handleCancelBooking = async () => {
+  if (
+    remainingLock.current ||
+    !canCancelBooking ||
+    cancelModal !== paymentScope
+  ) {
+    return;
+  }
+
+  // Kiem tra thoi han mot lan nua truoc khi gui
+  const effectiveNow =
+    Date.parse(booking.serverTime) +
+    Math.max(
+      0,
+      performance.now() - currentResult.receivedAt
+    );
+
+  if (
+    effectiveNow > deadline ||
+    items.some(item =>
+      Date.parse(item.startAt) <= effectiveNow
+    )
+  ) {
+    setCancelModal(null);
+
+    setPaymentNotice({
+      scope: paymentScope,
+      type: 'error',
+      message: 'Đơn đã hết thời hạn được phép hủy.'
+    });
+
+    return;
+  }
+
+  const reason = cancelReason.trim();
+
+  if (!reason || reason.length > 500) {
+    return;
+  }
+
+  // Dung chung khoa voi chuc nang thanh toan
+  remainingLock.current = true;
+
+  setSubmittingCancel(true);
+  setCancelModal(null);
+  setPaymentNotice(null);
+
+  try {
+    const result =
+      await customerBookingService.cancelBooking(
+        booking.bookingId,
+        reason
+      );
+
+    setPaymentNotice({
+      scope: paymentScope,
+      type: 'success',
+      message:
+        `Hủy đơn thành công. Hoàn tiền mô phỏng ${displayAmount(result.refundAmount)}.`
+    });
+
+    setCancelReason('');
+
+  } catch (err) {
+    setPaymentNotice({
+      scope: paymentScope,
+      type: 'error',
+      message:
+        (err.message || 'Không thể xác nhận kết quả hủy đơn.') +
+        ' Hệ thống sẽ tải lại trạng thái đơn.'
+    });
+
+  } finally {
+    setRetry(prev => prev + 1);
+
+    remainingLock.current = false;
+    setSubmittingCancel(false);
+  }
+};
 
 // Xu ly thanh toan phan con lai
 const handlePayRemaining = async () => {
@@ -531,7 +704,17 @@ const handlePayRemaining = async () => {
                 ['Tổng tiền', price?.originalAmount],
                 ['Tiền cọc 20%', price?.depositRequired],
                 ['Đã thanh toán theo hệ thống', price?.paidAmount],
-                ['Số tiền còn lại', price?.remainingAmount]
+
+                ...(booking.status === 'CANCELLED'
+                  ? [
+                      [
+                        'Đã hoàn tiền',
+                        paymentsError ? null : refundedAmount
+                      ]
+                    ]
+                  : [
+                      ['Số tiền còn lại', price?.remainingAmount]
+                    ])
               ].map(([label, amount]) => (
                 <div
                   key={label}
@@ -579,7 +762,7 @@ const handlePayRemaining = async () => {
                 {canSimulateRemaining && (
                   <button
                     className="btn btn-primary"
-                    disabled={submittingRemaining}
+                    disabled={isMutating}
                     onClick={() => setRemainingModal(paymentScope)}
                   >
                     <CreditCard size={16} />
@@ -603,22 +786,63 @@ const handlePayRemaining = async () => {
                   </small>
                 )}
 
+            {isCancellableState && (
+              <div style={{
+                padding: '12px',
+                border: '1px solid var(--sb-border)',
+                borderRadius: '8px',
+                fontSize: '0.85rem'
+              }}>
+                <strong>Chính sách hủy đơn</strong>
 
-              {booking.status === 'CONFIRMED' && (
-                <button
-                  className="btn btn-danger"
-                  disabled
-                  title="Chức năng đang phát triển"
-                >
-                  Hủy đặt sân
-                </button>
-              )}
+                <p>
+                  Hủy trong 24 giờ kể từ lúc tạo đơn
+                  và trước khi bắt đầu chơi.
+                </p>
 
-              {booking.status === 'CONFIRMED' && (
-                <small>
-                  Chức năng hủy đơn đang được phát triển.
-                </small>
-              )}
+                <p>
+                  Hạn hủy:{' '}
+                  <strong>
+                    {formatVietnamTime(
+                      booking.cancellationDeadline,
+                      true
+                    )}
+                  </strong>
+                </p>
+
+                {!isWithinCancellationWindow && (
+                  <p style={{ color: 'var(--sb-danger)' }}>
+                    Đã hết hạn hoặc không xác định được hạn hủy.
+                  </p>
+                )}
+
+                {!hasNotStarted && (
+                  <p>Đã đến giờ chơi hoặc khung giờ không hợp lệ.</p>
+                )}
+
+                {!allPaymentsAreDemo && (
+                  <p>
+                    Đơn có giao dịch chưa hỗ trợ hoàn tiền DEMO.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {canCancelBooking && (
+              <button
+                className="btn btn-danger"
+                disabled={isMutating}
+                onClick={() => {
+                  setCancelReason('');
+                  setCancelModal(paymentScope);
+                }}
+              >
+                {submittingCancel
+                  ? 'Đang xử lý hủy đơn...'
+                  : 'Hủy đặt sân'}
+              </button>
+            )}
+
             </div>
           </div>
         </div>
@@ -817,6 +1041,111 @@ const handlePayRemaining = async () => {
           </button>
         </div>
       </Modal>
+
+{/* Modal huy don va hoan tien */}
+<Modal
+  isOpen={
+    cancelModal === paymentScope &&
+    canCancelBooking
+  }
+  onClose={() => {
+    if (!isMutating) {
+      setCancelModal(null);
+    }
+  }}
+  title="Xác nhận hủy đặt sân"
+>
+  <p>
+    Bạn có chắc chắn muốn hủy đơn đặt sân này không?
+    Các khung giờ sẽ được giải phóng sau khi hủy.
+  </p>
+
+  <div style={{
+    padding: '16px',
+    margin: '16px 0',
+    borderRadius: '8px',
+    backgroundColor: 'var(--sb-background)'
+  }}>
+    <p>
+      Mã đơn: <strong>{booking.bookingCode}</strong>
+    </p>
+
+    <p>
+      Số tiền đã trả:{' '}
+      {displayAmount(price?.paidAmount)}
+    </p>
+
+    <p>
+      Hạn hủy:{' '}
+      {formatVietnamTime(
+        booking.cancellationDeadline,
+        true
+      )}
+    </p>
+
+    <div style={{
+      fontSize: '1.3rem',
+      fontWeight: 700,
+      color: 'var(--sb-success)'
+    }}>
+      Dự kiến hoàn tiền:{' '}
+      {displayAmount(price?.paidAmount)}
+    </div>
+  </div>
+
+  <div className="form-group">
+    <label className="form-label">
+      Lý do hủy đơn *
+    </label>
+
+    <textarea
+      className="form-control"
+      rows={4}
+      maxLength={500}
+      value={cancelReason}
+      onChange={e => setCancelReason(e.target.value)}
+      placeholder="Nhập lý do hủy đặt sân..."
+      disabled={isMutating}
+    />
+
+    <small>{cancelReason.length}/500 ký tự</small>
+  </div>
+
+  <p style={{
+    fontSize: '0.85rem',
+    color: 'var(--sb-text-secondary)'
+  }}>
+    Đây là hoàn tiền mô phỏng.
+    Không phát sinh giao dịch tiền thật.
+  </p>
+
+  <div style={{
+    display: 'flex',
+    justifyContent: 'flex-end',
+    gap: '10px',
+    marginTop: '20px'
+  }}>
+    <button
+      className="btn btn-secondary"
+      disabled={isMutating}
+      onClick={() => setCancelModal(null)}
+    >
+      Quay lại
+    </button>
+
+    <button
+      className="btn btn-danger"
+      disabled={
+        isMutating ||
+        !cancelReason.trim()
+      }
+      onClick={handleCancelBooking}
+    >
+      Xác nhận hủy và hoàn tiền DEMO
+    </button>
+  </div>
+</Modal>
+
     </div>
   );
 }

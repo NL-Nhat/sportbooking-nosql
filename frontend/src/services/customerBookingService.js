@@ -27,6 +27,39 @@ export const clearBookingAttempt = (scope) => {
 
 export const customerBookingService = {
 
+// Huy don va hoan tien mo phong
+cancelBooking: async (bookingId, reason) => {
+  const response = await apiRequest(
+    `/bookings/${encodeURIComponent(bookingId)}/cancel`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        reason: reason.trim()
+      })
+    }
+  );
+
+  const result = response?.data;
+
+  if (
+    response?.success !== true ||
+    result?.bookingId !== bookingId ||
+    result?.status !== 'CANCELLED' ||
+    result?.paymentStatus !== 'REFUNDED' ||
+    result?.provider !== 'DEMO' ||
+    !result?.refundPaymentId ||
+    !Number.isFinite(Number(result.refundAmount)) ||
+    Number(result.refundAmount) <= 0
+  ) {
+    throw new Error(
+      'Chưa thể xác nhận kết quả hủy đơn và hoàn tiền.'
+    );
+  }
+
+  return result;
+},
+
+
 // Lay lich su dat san cua khach hang
 getMyBookings: async ({
   status = 'ALL',
