@@ -10,7 +10,10 @@ import com.example.backend.models.User;
 import com.example.backend.security.AuthHelper;
 
 import com.mongodb.MongoException;
-
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.LinkOption;
+import java.util.HashSet;
 import lombok.RequiredArgsConstructor;
 
 import org.bson.Document;
@@ -40,6 +43,7 @@ public class CustomerReviewService {
     private final MongoTemplate mongoTemplate;
 
     private final MongoDatabaseFactory mongoDatabaseFactory;
+    private final FileUploadService fileUploadService;
 
     // Tao danh gia cua khach hang
     public Review createReview(
@@ -166,17 +170,79 @@ public class CustomerReviewService {
             );
         }
 
-        // Ho tro anh se duoc bo sung o commit tiep theo
-        if (request.images() != null
-                && !request.images().isEmpty()) {
+            validateImages(request.images());
+    }
+
+// Kiem tra anh dinh kem
+private void validateImages(List<String> images) {
+
+    // Khong bat buoc dinh kem anh
+    if (images == null || images.isEmpty()) {
+        return;
+    }
+
+    // Toi da 5 anh cho mot danh gia
+    if (images.size() > 5) {
+        throw new AppException(
+                HttpStatus.BAD_REQUEST,
+                "TOO_MANY_IMAGES",
+                "Chỉ được đính kèm tối đa 5 ảnh"
+        );
+    }
+
+    // Khong cho phep anh trung lap
+    if (new HashSet<>(images).size() != images.size()) {
+        throw new AppException(
+                HttpStatus.BAD_REQUEST,
+                "DUPLICATE_IMAGES",
+                "Danh sách ảnh không được trùng lặp"
+        );
+    }
+
+    Path uploadDir = fileUploadService
+            .resolveFrontendPublicUploadsDir()
+            .toAbsolutePath()
+            .normalize();
+
+    for (String image : images) {
+
+        // Chi chap nhan duong dan do API upload tao ra
+        if (image == null
+                || image.length() > 255
+                || !image.matches(
+                    "^/uploads/[0-9]{13}_[a-f0-9]{6}_[a-z0-9._-]+\\.(jpg|jpeg|png|webp|gif)$"
+                )) {
 
             throw new AppException(
                     HttpStatus.BAD_REQUEST,
-                    "REVIEW_IMAGES_NOT_SUPPORTED",
-                    "Chức năng đính kèm ảnh chưa được hỗ trợ"
+                    "INVALID_REVIEW_IMAGE",
+                    "Đường dẫn ảnh đánh giá không hợp lệ"
+            );
+        }
+
+        String fileName = image.substring(
+                "/uploads/".length()
+        );
+
+        Path imagePath = uploadDir
+                .resolve(fileName)
+                .normalize();
+
+        // Kiem tra file ton tai trong thu muc uploads
+        if (!imagePath.startsWith(uploadDir)
+                || !Files.isRegularFile(
+                        imagePath,
+                        LinkOption.NOFOLLOW_LINKS
+                )) {
+
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "REVIEW_IMAGE_NOT_FOUND",
+                    "Không tìm thấy ảnh đã tải lên"
             );
         }
     }
+}
 
     // Xu ly tao danh gia trong transaction
     private Review createReviewInternal(
@@ -256,7 +322,11 @@ public class CustomerReviewService {
                 .courtId(booking.getCourtId())
                 .rating(request.rating())
                 .content(request.content().trim())
-                .images(List.of())
+                .images(
+                        request.images() == null
+                                ? List.of()
+                                : List.copyOf(request.images())
+                )
                 .status("VISIBLE")
                 .createdAt(now)
                 .updatedAt(now)
