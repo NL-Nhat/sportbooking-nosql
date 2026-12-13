@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
 
 import { publicCourtService } from '../../services/publicCourtService.js';
+import { PublicReviews } from '../../components/ui/PublicReviews.jsx';
 
 import { favoriteService } from '../../services/favoriteService.js';
 
@@ -34,8 +35,7 @@ import {
   Info,
   Building2,
   Trophy,
-  CheckCircle,
-  MessageSquare
+  CheckCircle
 } from 'lucide-react';
 
 // Lấy ngày hiện tại theo múi giờ Việt Nam
@@ -2218,35 +2218,13 @@ const handleProceedToCheckout = () => {
             </div>
 
             {/* ĐÁNH GIÁ */}
-            <div
-              className="card"
-              style={{ padding: '24px' }}
-            >
-
-              <h3 style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                marginBottom: '12px'
-              }}>
-
-                <MessageSquare size={20} />
-
-                Đánh giá
-
-              </h3>
-
-              <p style={{
-                fontSize: '0.875rem',
-                color: 'var(--sb-text-secondary)'
-              }}>
-
-                Danh sách đánh giá thực tế
-                sẽ được cập nhật sau.
-
-              </p>
-
-            </div>
+            <PublicReviews
+              key={id}
+              facilityId={court.facilityId}
+              courtId={id}
+              avgRating={facility?.avgRating}
+              reviewCount={facility?.reviewCount}
+            />
 
           </div>
 
