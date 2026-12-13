@@ -1,3 +1,4 @@
+
 import { apiRequest } from './apiClient.js';
 
 export const customerReviewService = {
@@ -34,5 +35,38 @@ export const customerReviewService = {
     }
 
     return review;
+  },
+
+  // Lay danh sach danh gia cua toi
+  getMyReviews: async ({
+    page = 0,
+    size = 10
+  } = {}) => {
+
+    const params = new URLSearchParams({
+      page: String(page),
+      size: String(size)
+    });
+
+    const response = await apiRequest(
+      `/reviews/me?${params.toString()}`
+    );
+
+    if (
+      response?.success !== true ||
+      !Array.isArray(response?.data) ||
+      !response?.meta ||
+      !Number.isInteger(response.meta.totalPages) ||
+      !Number.isInteger(response.meta.totalElements)
+    ) {
+      throw new Error(
+        'Dữ liệu danh sách đánh giá không hợp lệ.'
+      );
+    }
+
+    return {
+      data: response.data,
+      meta: response.meta
+    };
   }
 };
