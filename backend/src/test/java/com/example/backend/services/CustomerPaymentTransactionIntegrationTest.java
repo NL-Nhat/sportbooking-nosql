@@ -1416,4 +1416,397 @@ void testRemainingPaymentRollback() {
     );
 }
 
+// Kiem tra du lieu sau khi huy don
+private void assertCancelledBooking(
+        String bookingId,
+        long expectedRefund
+) {
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElseThrow();
+
+    assertEquals("CANCELLED", booking.getStatus());
+    assertEquals("REFUNDED", booking.getPaymentStatus());
+    assertEquals("CUSTOMER", booking.getCancelledBy());
+    assertNotNull(booking.getCancelledAt());
+    assertNotNull(booking.getCancelReason());
+
+    // Giu nguyen so tien da thu trong snapshot
+    assertEquals(0, BigDecimal.valueOf(expectedRefund)
+            .compareTo(
+                    booking.getPriceDetails().getPaidAmount()
+            ));
+
+    List<Payment> refunds = paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId)
+            .stream()
+            .filter(p -> "REFUND".equals(p.getPaymentType()))
+            .toList();
+
+    assertEquals(1, refunds.size());
+
+    Payment refund = refunds.get(0);
+
+    assertEquals("REFUNDED", refund.getStatus());
+    assertEquals("DEMO", refund.getProvider());
+    assertNotNull(refund.getRefundedAt());
+
+    assertEquals(0, BigDecimal.valueOf(expectedRefund)
+            .compareTo(refund.getAmount()));
+
+    List<BookingSlot> slots =
+            bookingSlotRepository.findByBookingId(bookingId);
+
+    assertEquals(2, slots.size());
+
+    assertTrue(slots.stream().allMatch(slot ->
+            "RELEASED".equals(slot.getStatus())
+            && slot.getExpiresAt() == null
+    ));
+}
+
+// IT23: Huy don da dat coc 20% va replay
+@Test
+void testCancelDepositedBooking() {
+    String bookingId =
+            createDepositedBooking("cancel-deposit");
+
+    var result = paymentTransactionService.cancelBooking(
+            CUSTOMER_TOKEN,
+            bookingId,
+            "Ban dot xuat"
+    );
+
+    assertEquals("CANCELLED", result.status());
+    assertEquals("REFUNDED", result.paymentStatus());
+
+    assertEquals(0, BigDecimal.valueOf(200000)
+            .compareTo(result.refundAmount()));
+
+    assertCancelledBooking(bookingId, 200000);
+
+    // Gui lai yeu cau khong duoc hoan tien hai lan
+    var replay = paymentTransactionService.cancelBooking(
+            CUSTOMER_TOKEN,
+            bookingId,
+            "Ban dot xuat"
+    );
+
+    assertEquals(
+            result.refundPaymentId(),
+            replay.refundPaymentId()
+    );
+
+    assertCancelledBooking(bookingId, 200000);
+}
+
+// IT24: Huy don da thanh toan 100%
+@Test
+void testCancelFullyPaidBooking() {
+    String bookingId = createDefaultBooking(
+            "cancel-full"
+    ).booking().bookingId();
+
+    var created = paymentTransactionService.createPayment(
+            CUSTOMER_TOKEN,
+            bookingId,
+            "cancel-full-payment",
+            new CreateCustomerPaymentRequest("FULL_PAYMENT")
+    );
+
+    paymentTransactionService.simulatePayment(
+            CUSTOMER_TOKEN,
+            created.payment().paymentId()
+    );
+
+    paymentTransactionService.cancelBooking(
+            CUSTOMER_TOKEN,
+            bookingId,
+            "Khong the tham gia"
+    );
+
+    assertCancelledBooking(bookingId, 1000000);
+}
+
+// IT25: Huy don sau khi thanh toan not 80%
+@Test
+void testCancelAfterRemainingPayment() {
+    String bookingId =
+            createDepositedBooking("cancel-remaining");
+
+    paymentTransactionService.payRemaining(
+            CUSTOMER_TOKEN,
+            bookingId
+    );
+
+    paymentTransactionService.cancelBooking(
+            CUSTOMER_TOKEN,
+            bookingId,
+            "Thay doi ke hoach"
+    );
+
+    assertCancelledBooking(bookingId, 1000000);
+
+    assertEquals(3, paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId)
+            .size());
+}
+
+// IT26: Khong cho huy don qua 24 gio
+@Test
+void testCancelAfterDeadline() {
+    String bookingId =
+            createDepositedBooking("cancel-expired");
+
+    Instant createdAt =
+            Instant.now().minusSeconds(90000);
+
+    mongoTemplate.updateFirst(
+            Query.query(
+                    Criteria.where("_id").is(bookingId)
+            ),
+            new Update()
+                    .set("createdAt", createdAt)
+                    .set(
+                            "cancellationDeadline",
+                            createdAt.plusSeconds(86400)
+                    ),
+            Booking.class
+    );
+
+    AppException ex = assertThrows(
+            AppException.class,
+            () -> paymentTransactionService.cancelBooking(
+                    CUSTOMER_TOKEN,
+                    bookingId,
+                    "Qua thoi han"
+            )
+    );
+
+    assertEquals(
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            ex.getStatus()
+    );
+
+    assertEquals(
+            "CANCELLATION_WINDOW_EXPIRED",
+            ex.getErrorCode()
+    );
+
+    assertEquals("CONFIRMED", bookingRepository
+            .findById(bookingId)
+            .orElseThrow()
+            .getStatus());
+
+    assertEquals(1, paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId)
+            .size());
+
+    assertTrue(bookingSlotRepository
+            .findByBookingId(bookingId)
+            .stream()
+            .allMatch(s -> "BOOKED".equals(s.getStatus())));
+}
+
+// IT27: Kiem tra quyen so huu va ly do huy
+@Test
+void testCancelBookingAuthorization() {
+    String bookingId =
+            createDepositedBooking("cancel-auth");
+
+    assertEquals(
+            HttpStatus.NOT_FOUND,
+            assertThrows(
+                    AppException.class,
+                    () -> paymentTransactionService.cancelBooking(
+                            OTHER_TOKEN,
+                            bookingId,
+                            "Huy don nguoi khac"
+                    )
+            ).getStatus()
+    );
+
+    assertEquals(
+            HttpStatus.FORBIDDEN,
+            assertThrows(
+                    AppException.class,
+                    () -> paymentTransactionService.cancelBooking(
+                            OWNER_TOKEN,
+                            bookingId,
+                            "Huy don"
+                    )
+            ).getStatus()
+    );
+
+    assertEquals(
+            HttpStatus.BAD_REQUEST,
+            assertThrows(
+                    AppException.class,
+                    () -> paymentTransactionService.cancelBooking(
+                            CUSTOMER_TOKEN,
+                            bookingId,
+                            ""
+                    )
+            ).getStatus()
+    );
+
+    assertEquals(1, paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId)
+            .size());
+}
+
+// IT28: Hai yeu cau huy dong thoi
+@Test
+void testConcurrentCancellation() throws Exception {
+    String bookingId =
+            createDepositedBooking("cancel-concurrent");
+
+    List<Object> results = runConcurrently(
+            () -> paymentTransactionService.cancelBooking(
+                    CUSTOMER_TOKEN,
+                    bookingId,
+                    "Huy lan 1"
+            ),
+            () -> paymentTransactionService.cancelBooking(
+                    CUSTOMER_TOKEN,
+                    bookingId,
+                    "Huy lan 2"
+            )
+    );
+
+    var first = assertInstanceOf(
+            CustomerPaymentTransactionService
+                    .CancellationResult.class,
+            results.get(0)
+    );
+
+    var second = assertInstanceOf(
+            CustomerPaymentTransactionService
+                    .CancellationResult.class,
+            results.get(1)
+    );
+
+    assertEquals(
+            first.refundPaymentId(),
+            second.refundPaymentId()
+    );
+
+    assertCancelledBooking(bookingId, 200000);
+}
+
+// IT29: Thanh toan va huy don dong thoi
+@Test
+void testConcurrentRemainingAndCancellation()
+        throws Exception {
+
+    String bookingId =
+            createDepositedBooking("pay-and-cancel");
+
+    List<Object> results = runConcurrently(
+            () -> paymentTransactionService.payRemaining(
+                    CUSTOMER_TOKEN,
+                    bookingId
+            ),
+            () -> paymentTransactionService.cancelBooking(
+                    CUSTOMER_TOKEN,
+                    bookingId,
+                    "Huy khi dang thanh toan"
+            )
+    );
+
+    boolean paymentSucceeded =
+            results.get(0) instanceof CustomerPaymentResponse;
+
+    assertInstanceOf(
+            CustomerPaymentTransactionService
+                    .CancellationResult.class,
+            results.get(1)
+    );
+
+    if (!paymentSucceeded) {
+        AppException ex = assertInstanceOf(
+                AppException.class,
+                results.get(0)
+        );
+
+        assertEquals(
+                HttpStatus.CONFLICT,
+                ex.getStatus()
+        );
+    }
+
+    // Hoan dung so tien thuc te da ghi nhan
+    assertCancelledBooking(
+            bookingId,
+            paymentSucceeded ? 1000000 : 200000
+    );
+}
+
+// IT30: Khong hoan tien DEMO cho khoan thu tai san
+@Test
+void testRejectRefundForVenuePayment() {
+    String bookingId =
+            createDepositedBooking("cancel-venue");
+
+    OwnerBookingService ownerService =
+            createTestOwnerService();
+
+    ownerService.collectRemainingPayment(
+            OWNER_TOKEN,
+            bookingId,
+            "CASH"
+    );
+
+    AppException ex = assertThrows(
+            AppException.class,
+            () -> paymentTransactionService.cancelBooking(
+                    CUSTOMER_TOKEN,
+                    bookingId,
+                    "Yeu cau hoan tien"
+            )
+    );
+
+    assertEquals(
+            "REFUND_NOT_SUPPORTED",
+            ex.getErrorCode()
+    );
+
+    assertFullyPaid(bookingId);
+}
+
+// IT31: Dat lai khung gio sau khi huy
+@Test
+void testRebookReleasedSlots() {
+    String bookingId =
+            createDepositedBooking("cancel-rebook");
+
+    paymentTransactionService.cancelBooking(
+            CUSTOMER_TOKEN,
+            bookingId,
+            "Giai phong khung gio"
+    );
+
+    assertCancelledBooking(bookingId, 200000);
+
+    String newBookingId = createDefaultBooking(
+            "rebook-after-cancel"
+    ).booking().bookingId();
+
+    assertNotEquals(bookingId, newBookingId);
+
+    assertEquals(
+            "PENDING_PAYMENT",
+            bookingRepository.findById(newBookingId)
+                    .orElseThrow().getStatus()
+    );
+
+    List<BookingSlot> newSlots =
+            bookingSlotRepository.findByBookingId(newBookingId);
+
+    assertEquals(2, newSlots.size());
+
+    assertTrue(newSlots.stream()
+            .allMatch(s -> "HOLD".equals(s.getStatus())));
+}
+
 }

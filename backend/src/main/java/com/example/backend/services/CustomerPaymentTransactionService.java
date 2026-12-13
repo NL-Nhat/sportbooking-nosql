@@ -700,6 +700,415 @@ public CustomerPaymentResponse payRemaining(
     throw transactionUnavailable();
 }
 
+// DTO ket qua huy don va hoan tien
+public record CancellationResult(
+        String bookingId,
+        String status,
+        String paymentStatus,
+        BigDecimal paidAmount,
+        BigDecimal refundAmount,
+        String refundPaymentId,
+        Instant cancelledAt,
+        String cancelReason,
+        String provider
+) {}
+
+// Huy don va hoan tien mo phong
+public CancellationResult cancelBooking(
+        String authorizationHeader,
+        String bookingId,
+        String reason
+) {
+    User customer = authenticateCustomerOnly(
+            authorizationHeader,
+            "Tài khoản không có quyền hủy đơn"
+    );
+
+    validateObjectId(
+            bookingId,
+            "ID đơn đặt sân không hợp lệ"
+    );
+
+    if (reason == null
+            || reason.isBlank()
+            || reason.trim().length() > 500) {
+        throw new AppException(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_CANCEL_REASON",
+                "Lý do hủy đơn phải từ 1 đến 500 ký tự"
+        );
+    }
+
+    String normalizedId =
+            new org.bson.types.ObjectId(bookingId)
+                    .toHexString();
+
+    verifyTransactionSupport();
+    verifyPaymentConfirmationIndexes();
+
+    TransactionTemplate transactionTemplate =
+            new TransactionTemplate(
+                    new MongoTransactionManager(
+                            mongoDatabaseFactory
+                    )
+            );
+
+    for (int attempt = 1;
+         attempt <= MAX_TRANSACTION_ATTEMPTS;
+         attempt++) {
+
+        try {
+            return transactionTemplate.execute(status ->
+                    cancelBookingInternal(
+                            customer.getId(),
+                            normalizedId,
+                            reason.trim()
+                    )
+            );
+
+        } catch (DuplicateKeyException ex) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "DUPLICATE_REFUND",
+                    "Giao dịch hoàn tiền đã tồn tại. Vui lòng tải lại đơn"
+            );
+
+        } catch (RuntimeException ex) {
+
+            if (ex instanceof AppException) {
+                throw ex;
+            }
+
+            MongoException mongoError =
+                    findMongoException(ex);
+
+            if (mongoError != null
+                    && mongoError.hasErrorLabel(
+                            "UnknownTransactionCommitResult"
+                    )) {
+                throw new AppException(
+                        HttpStatus.SERVICE_UNAVAILABLE,
+                        "CANCELLATION_RESULT_UNKNOWN",
+                        "Chưa xác định kết quả hủy đơn. Vui lòng tải lại dữ liệu"
+                );
+            }
+
+            if (mongoError != null
+                    && mongoError.hasErrorLabel(
+                            "TransientTransactionError"
+                    )) {
+
+                if (attempt < MAX_TRANSACTION_ATTEMPTS) {
+                    pauseBeforeRetry(attempt);
+                    continue;
+                }
+
+                throw new AppException(
+                        HttpStatus.CONFLICT,
+                        "BOOKING_STATE_CHANGED",
+                        "Đơn đang được xử lý. Vui lòng thử lại"
+                );
+            }
+
+            throw ex;
+        }
+    }
+
+    throw transactionUnavailable();
+}
+
+// Xu ly huy don trong MongoDB Transaction
+private CancellationResult cancelBookingInternal(
+        String customerId,
+        String bookingId,
+        String reason
+) {
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElse(null);
+
+    // Kiem tra quyen so huu
+    if (booking == null
+            || !Objects.equals(
+                    booking.getCustomerId(), customerId
+            )) {
+        throw new AppException(
+                HttpStatus.NOT_FOUND,
+                "BOOKING_NOT_FOUND",
+                "Không tìm thấy đơn đặt sân"
+        );
+    }
+
+    // Kiem tra yeu cau huy da duoc xu ly
+    Payment existingRefund = mongoTemplate.findOne(
+            Query.query(
+                    Criteria.where("providerEventId")
+                            .is("refund:" + bookingId)
+            ),
+            Payment.class
+    );
+
+    if (existingRefund != null) {
+        if ("CANCELLED".equals(booking.getStatus())
+                && "CUSTOMER".equals(booking.getCancelledBy())
+                && "REFUNDED".equals(booking.getPaymentStatus())
+                && "REFUNDED".equals(existingRefund.getStatus())
+                && "REFUND".equals(existingRefund.getPaymentType())
+                && "DEMO".equals(existingRefund.getProvider())
+                && Objects.equals(
+                        existingRefund.getBookingId(), bookingId
+                )
+                && Objects.equals(
+                        existingRefund.getCustomerId(), customerId
+                )) {
+
+            return new CancellationResult(
+                    bookingId,
+                    booking.getStatus(),
+                    booking.getPaymentStatus(),
+                    booking.getPriceDetails().getPaidAmount(),
+                    existingRefund.getAmount(),
+                    existingRefund.getId(),
+                    booking.getCancelledAt(),
+                    booking.getCancelReason(),
+                    "DEMO"
+            );
+        }
+
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "DUPLICATE_REFUND",
+                "Đơn đã có giao dịch hoàn tiền"
+        );
+    }
+
+    // Chi huy don da dat coc hoac thanh toan du
+    if (!"CONFIRMED".equals(booking.getStatus())
+            || !Set.of("DEPOSIT_PAID", "PAID")
+                    .contains(booking.getPaymentStatus())) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "BOOKING_CANNOT_BE_CANCELLED",
+                "Đơn không đủ điều kiện hủy"
+        );
+    }
+
+    Instant now = Instant.now();
+
+    // Kiem tra thoi han 24 gio ke tu luc tao don
+    if (booking.getCreatedAt() == null
+            || booking.getCancellationDeadline() == null
+            || now.isAfter(
+                    booking.getCreatedAt().plusSeconds(86400)
+            )
+            || now.isAfter(
+                    booking.getCancellationDeadline()
+            )) {
+        throw new AppException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "CANCELLATION_WINDOW_EXPIRED",
+                "Đã quá thời hạn hủy đơn 24 giờ"
+        );
+    }
+
+    List<BookingItem> items = booking.getItems();
+
+    // Khong cho huy don da bat dau su dung san
+    if (items == null
+            || items.isEmpty()
+            || items.stream().anyMatch(item ->
+                    item == null
+                    || item.getStartAt() == null
+                    || !item.getStartAt().isAfter(now)
+            )) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "BOOKING_ALREADY_STARTED",
+                "Đơn đã bắt đầu hoặc có khung giờ không hợp lệ"
+        );
+    }
+
+    PriceDetails price = booking.getPriceDetails();
+
+    if (price == null
+            || price.getPaidAmount() == null
+            || price.getPaidAmount().signum() <= 0
+            || !"VND".equals(price.getCurrency())) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "INVALID_PRICE_DETAILS",
+                "Thông tin số tiền đã thanh toán không hợp lệ"
+        );
+    }
+
+    BigDecimal refundAmount = price.getPaidAmount();
+
+    List<Payment> payments = paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId);
+
+    BigDecimal verifiedPaidAmount = BigDecimal.ZERO;
+
+    // Chi hoan nhung giao dich DEMO da thanh toan
+    for (Payment payment : payments) {
+
+        if ("FAILED".equals(payment.getStatus())) {
+            continue;
+        }
+
+        if (!"PAID".equals(payment.getStatus())
+                || !Set.of(
+                        "DEPOSIT", "FULL", "REMAINING"
+                ).contains(payment.getPaymentType())
+                || !"DEMO".equals(payment.getProvider())
+                || !Objects.equals(
+                        payment.getCustomerId(), customerId
+                )
+                || !"VND".equals(payment.getCurrency())
+                || payment.getAmount() == null
+                || payment.getAmount().signum() <= 0) {
+
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "REFUND_NOT_SUPPORTED",
+                    "Đơn có giao dịch không hỗ trợ hoàn tiền mô phỏng"
+            );
+        }
+
+        verifiedPaidAmount = verifiedPaidAmount
+                .add(payment.getAmount());
+    }
+
+    if (verifiedPaidAmount.compareTo(refundAmount) != 0) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "REFUND_AMOUNT_MISMATCH",
+                "Số tiền hoàn không khớp lịch sử giao dịch"
+        );
+    }
+
+    // Kiem tra cac slot cua booking
+    List<BookingSlot> slots =
+            bookingSlotRepository.findByBookingId(bookingId);
+
+    if (slots.size() != items.size()
+            || slots.stream().anyMatch(slot ->
+                    !"BOOKED".equals(slot.getStatus())
+                    || !Objects.equals(
+                            slot.getCourtId(),
+                            booking.getCourtId()
+                    )
+            )
+            || items.stream().anyMatch(item ->
+                    slots.stream().filter(slot ->
+                            Objects.equals(
+                                    slot.getSlotDate(),
+                                    item.getBookingDate()
+                            )
+                            && Objects.equals(
+                                    slot.getStartAt(),
+                                    item.getStartAt()
+                            )
+                            && Objects.equals(
+                                    slot.getEndAt(),
+                                    item.getEndAt()
+                            )
+                    ).count() != 1
+            )) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "BOOKING_SLOTS_INVALID",
+                "Dữ liệu khung giờ đặt sân không hợp lệ"
+        );
+    }
+
+    // Cap nhat booking co dieu kien
+    Query bookingQuery = Query.query(
+            Criteria.where("_id").is(bookingId)
+                    .and("customerId").is(customerId)
+                    .and("status").is("CONFIRMED")
+                    .and("paymentStatus")
+                    .is(booking.getPaymentStatus())
+    );
+
+    Update bookingUpdate = new Update()
+            .set("status", "CANCELLED")
+            .set("paymentStatus", "REFUNDED")
+            .set("cancelledBy", "CUSTOMER")
+            .set("cancelledAt", now)
+            .set("cancelReason", reason)
+            .set("holdExpiresAt", null)
+            .set("updatedAt", nextDistinctMillis(
+                    now, booking.getUpdatedAt()
+            ));
+
+    Booking updated = mongoTemplate.findAndModify(
+            bookingQuery,
+            bookingUpdate,
+            FindAndModifyOptions.options().returnNew(true),
+            Booking.class
+    );
+
+    if (updated == null) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "BOOKING_STATE_CHANGED",
+                "Trạng thái đơn đã thay đổi"
+        );
+    }
+
+    // Giai phong cac khung gio
+    UpdateResult released = mongoTemplate.updateMulti(
+            Query.query(
+                    Criteria.where("bookingId").is(bookingId)
+                            .and("status").is("BOOKED")
+            ),
+            new Update()
+                    .set("status", "RELEASED")
+                    .set("expiresAt", null)
+                    .set("updatedAt", now),
+            BookingSlot.class
+    );
+
+    if (released.getModifiedCount() != slots.size()) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "SLOT_RELEASE_FAILED",
+                "Không thể giải phóng đầy đủ khung giờ"
+        );
+    }
+
+    // Tao giao dich hoan tien DEMO
+    Payment refund = Payment.builder()
+            .bookingId(bookingId)
+            .customerId(customerId)
+            .paymentType("REFUND")
+            .amount(refundAmount)
+            .currency("VND")
+            .method("ONLINE")
+            .provider("DEMO")
+            .transactionCode("REFUND-" + bookingId)
+            .providerEventId("refund:" + bookingId)
+            .status("REFUNDED")
+            .refundedAt(now)
+            .createdAt(now)
+            .updatedAt(now)
+            .build();
+
+    Payment savedRefund = mongoTemplate.insert(refund);
+
+    return new CancellationResult(
+            bookingId,
+            updated.getStatus(),
+            updated.getPaymentStatus(),
+            refundAmount,
+            refundAmount,
+            savedRefund.getId(),
+            updated.getCancelledAt(),
+            updated.getCancelReason(),
+            "DEMO"
+    );
+}
+
     // Thanh toan mo phong cho do an
 public CustomerPaymentResponse simulatePayment(
         String authorizationHeader,
