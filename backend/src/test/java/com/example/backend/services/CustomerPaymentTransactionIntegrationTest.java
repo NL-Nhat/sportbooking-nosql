@@ -1809,4 +1809,221 @@ void testRebookReleasedSlots() {
             .allMatch(s -> "HOLD".equals(s.getStatus())));
 }
 
+// IT32: Rollback khi tao giao dich hoan tien that bai
+@Test
+void testCancellationRollback() {
+    String bookingId =
+            createDepositedBooking("cancel-rollback");
+
+    // Tao transactionCode trung trong database test
+    mongoTemplate.insert(
+            Payment.builder()
+                    .bookingId("690200000000000000000078")
+                    .customerId(OTHER_CUSTOMER_ID)
+                    .paymentType("REFUND")
+                    .transactionCode("REFUND-" + bookingId)
+                    .providerEventId("test-duplicate-refund")
+                    .amount(BigDecimal.valueOf(200000))
+                    .currency("VND")
+                    .status("REFUNDED")
+                    .build()
+    );
+
+    assertThrows(
+            AppException.class,
+            () -> paymentTransactionService.cancelBooking(
+                    CUSTOMER_TOKEN,
+                    bookingId,
+                    "Kiem tra rollback"
+            )
+    );
+
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElseThrow();
+
+    // Booking phai giu nguyen trang thai
+    assertEquals("CONFIRMED", booking.getStatus());
+    assertEquals("DEPOSIT_PAID", booking.getPaymentStatus());
+
+    assertNull(booking.getCancelledAt());
+    assertNull(booking.getCancelledBy());
+
+    assertEquals(0, BigDecimal.valueOf(200000)
+            .compareTo(
+                    booking.getPriceDetails().getPaidAmount()
+            ));
+
+    // Khong duoc tao giao dich hoan tien
+    assertEquals(1, paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId)
+            .size());
+
+    // Khong duoc giai phong slot
+    List<BookingSlot> slots =
+            bookingSlotRepository.findByBookingId(bookingId);
+
+    assertEquals(2, slots.size());
+
+    assertTrue(slots.stream().allMatch(slot ->
+            "BOOKED".equals(slot.getStatus())
+    ));
+}
+
+// IT33: Tu choi huy don chua thanh toan
+@Test
+void testRejectCancelUnpaidBooking() {
+    String bookingId = createDefaultBooking(
+            "cancel-unpaid"
+    ).booking().bookingId();
+
+    AppException ex = assertThrows(
+            AppException.class,
+            () -> paymentTransactionService.cancelBooking(
+                    CUSTOMER_TOKEN,
+                    bookingId,
+                    "Huy don chua thanh toan"
+            )
+    );
+
+    assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+
+    assertEquals(
+            "BOOKING_CANNOT_BE_CANCELLED",
+            ex.getErrorCode()
+    );
+
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElseThrow();
+
+    assertEquals("PENDING_PAYMENT", booking.getStatus());
+    assertEquals("UNPAID", booking.getPaymentStatus());
+
+    assertTrue(paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId)
+            .isEmpty());
+
+    List<BookingSlot> slots =
+            bookingSlotRepository.findByBookingId(bookingId);
+
+    assertEquals(2, slots.size());
+
+    assertTrue(slots.stream().allMatch(slot ->
+            "HOLD".equals(slot.getStatus())
+    ));
+}
+
+// IT34: Tu choi huy don da bat dau choi
+@Test
+void testRejectCancelStartedBooking() {
+    String bookingId =
+            createDepositedBooking("cancel-started");
+
+    // Gia lap mot khung gio da bat dau
+    mongoTemplate.updateFirst(
+            Query.query(
+                    Criteria.where("_id").is(bookingId)
+            ),
+            new Update()
+                    .set(
+                            "items.0.startAt",
+                            Instant.now().minusSeconds(60)
+                    ),
+            Booking.class
+    );
+
+    AppException ex = assertThrows(
+            AppException.class,
+            () -> paymentTransactionService.cancelBooking(
+                    CUSTOMER_TOKEN,
+                    bookingId,
+                    "Huy sau gio bat dau"
+            )
+    );
+
+    assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+
+    assertEquals(
+            "BOOKING_ALREADY_STARTED",
+            ex.getErrorCode()
+    );
+
+    assertEquals("CONFIRMED", bookingRepository
+            .findById(bookingId)
+            .orElseThrow()
+            .getStatus());
+
+    assertEquals(1, paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId)
+            .size());
+}
+
+// IT35: CUSTOMER huy dong thoi OWNER thu tien
+@Test
+void testConcurrentOwnerCollectionAndCancellation()
+        throws Exception {
+
+    String bookingId =
+            createDepositedBooking("owner-pay-cancel");
+
+    OwnerBookingService ownerService =
+            createTestOwnerService();
+
+    List<Object> results = runConcurrently(
+            () -> ownerService.collectRemainingPayment(
+                    OWNER_TOKEN,
+                    bookingId,
+                    "CASH"
+            ),
+            () -> paymentTransactionService.cancelBooking(
+                    CUSTOMER_TOKEN,
+                    bookingId,
+                    "Huy dong thoi voi thu tien"
+            )
+    );
+
+    boolean ownerSucceeded =
+            results.get(0) instanceof OwnerBookingDto;
+
+    boolean cancelSucceeded =
+            results.get(1) instanceof
+                    CustomerPaymentTransactionService
+                            .CancellationResult;
+
+    // Chi mot trong hai nghiep vu thanh cong
+    assertTrue(ownerSucceeded != cancelSucceeded);
+
+    if (ownerSucceeded) {
+
+        AppException ex = assertInstanceOf(
+                AppException.class,
+                results.get(1)
+        );
+
+        assertEquals(
+                HttpStatus.CONFLICT,
+                ex.getStatus()
+        );
+
+        // Owner thu tien thanh cong, khong hoan DEMO
+        assertFullyPaid(bookingId);
+
+    } else {
+
+        AppException ex = assertInstanceOf(
+                AppException.class,
+                results.get(0)
+        );
+
+        assertEquals(
+                HttpStatus.CONFLICT,
+                ex.getStatus()
+        );
+
+        // Customer huy thanh cong va chi hoan tien coc
+        assertCancelledBooking(bookingId, 200000);
+    }
+}
+
 }
