@@ -27,6 +27,57 @@ export const clearBookingAttempt = (scope) => {
 
 export const customerBookingService = {
 
+// Lay lich su dat san cua khach hang
+getMyBookings: async ({
+  status = 'ALL',
+  keyword = '',
+  page = 0,
+  size = 10,
+  sort = 'createdAt,desc'
+} = {}) => {
+
+  const params = new URLSearchParams({
+    page: String(page),
+    size: String(size),
+    sort
+  });
+
+  if (status !== 'ALL') {
+    params.set('status', status);
+  }
+
+  if (keyword.trim()) {
+    params.set('keyword', keyword.trim());
+  }
+
+  const response = await apiRequest(
+    `/bookings/me?${params.toString()}`
+  );
+
+  if (
+    response?.success !== true ||
+    !Array.isArray(response?.data) ||
+    !response?.meta ||
+    !Number.isInteger(response.meta.totalPages) ||
+    !Number.isInteger(response.meta.totalElements) ||
+    !response.data.every(b =>
+      typeof b?.bookingId === 'string' &&
+      typeof b?.courtId === 'string' &&
+      typeof b?.bookingCode === 'string'
+    )
+  ) {
+    throw new Error(
+      'Dữ liệu lịch sử đặt sân không hợp lệ.'
+    );
+  }
+
+  return {
+    data: response.data,
+    meta: response.meta
+  };
+},
+
+
   // Tạo booking và giữ chỗ
   createBooking: async (request, idempotencyKey) => {
     const response = await apiRequest('/bookings', {

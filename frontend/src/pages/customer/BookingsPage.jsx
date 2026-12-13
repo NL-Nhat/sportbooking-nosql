@@ -1,28 +1,150 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext.jsx';
-import { bookingMockService } from '../../../mock/services/bookingMockService.js';
-import { formatCurrency, formatDate, formatBookingTimeSlots } from '../../utils/formatters.js';
+import { customerBookingService } from '../../services/customerBookingService.js';
+import { publicCourtService } from '../../services/publicCourtService.js';
+import { formatCurrency, formatDate } from '../../utils/formatters.js';
 import { StatusBadge } from '../../components/ui/StatusBadge.jsx';
 import { EmptyState } from '../../components/ui/EmptyState.jsx';
-import { Search, Calendar, Clock, ArrowRight, Star, AlertCircle } from 'lucide-react';
+import { Search, Calendar, Clock, Star } from 'lucide-react';
+
+
+// Hien thi khung gio theo mui gio Viet Nam
+function formatHistoryTimeSlots(booking) {
+  const formatTime = (value) => {
+    const date = new Date(value);
+
+    if (!value || Number.isNaN(date.getTime())) {
+      return '--:--';
+    }
+
+    return new Intl.DateTimeFormat('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).format(date);
+  };
+
+  if (!Array.isArray(booking.items) || !booking.items.length) {
+    return 'Chưa xác định';
+  }
+
+  return booking.items.map(item =>
+    `${formatTime(item.startAt)} - ${formatTime(item.endAt)}`
+  ).join(', ');
+}
+
+function formatHistoryAmount(amount) {
+  return amount == null || !Number.isFinite(Number(amount))
+    ? 'Chưa xác định'
+    : formatCurrency(amount);
+}
 
 export function BookingsPage() {
-  const { user } = useAuth();
-  const [bookings, setBookings] = useState([]);
+  const {
+    user,
+    isAuthenticated,
+    isCustomer,
+    loading: authLoading
+  } = useAuth();
+
   const [activeTab, setActiveTab] = useState('ALL');
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(0);
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState(null);
+
+  const size = 10;
+  const keyword = search.trim();
+
+  const requestKey = JSON.stringify([
+    user?.id, activeTab, keyword, page, retry
+  ]);
+
+  const canLoad = !authLoading &&
+    isAuthenticated && isCustomer && Boolean(user?.id);
 
   useEffect(() => {
-    if (user) {
-      setLoading(true);
-      bookingMockService.getMyBookings(user._id).then((list) => {
-        setBookings(list);
-        setLoading(false);
-      });
-    }
-  }, [user]);
+    if (!canLoad) return;
+
+    let active = true;
+
+    const loadBookings = async () => {
+      try {
+        const response =
+          await customerBookingService.getMyBookings({
+            status: activeTab,
+            keyword,
+            page,
+            size
+          });
+
+        // Lay thong tin san, khong goi trung cung mot san
+        const courtIds = [...new Set(
+          response.data.map(b => b.courtId)
+        )];
+
+        const courts = await Promise.all(
+          courtIds.map(async id => [
+            id,
+            await publicCourtService.getById(id)
+              .catch(() => null)
+          ])
+        );
+
+        const courtMap = Object.fromEntries(courts);
+
+        const data = response.data.map(booking => ({
+          ...booking,
+          court: courtMap[booking.courtId],
+          facility: courtMap[booking.courtId]?.facility
+        }));
+
+        if (active) {
+          setResult({
+            key: requestKey,
+            data,
+            meta: response.meta,
+            error: ''
+          });
+        }
+
+      } catch (err) {
+        if (active) {
+          setResult({
+            key: requestKey,
+            data: [],
+            meta: null,
+            error: err.message ||
+              'Không thể tải lịch sử đặt sân.'
+          });
+        }
+      }
+    };
+
+    const timer = setTimeout(loadBookings, 250);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+
+  }, [canLoad, activeTab, keyword, page, requestKey]);
+
+  const currentResult = canLoad && result?.key === requestKey
+    ? result
+    : null;
+
+  const filtered = currentResult?.data ?? [];
+  const meta = currentResult?.meta;
+
+  const loading = authLoading ||
+    (canLoad && !currentResult);
+
+  const error = !authLoading && !canLoad
+    ? 'Vui lòng đăng nhập bằng tài khoản khách hàng.'
+    : currentResult?.error || '';
 
   const tabs = [
     { key: 'ALL', label: 'Tất cả' },
@@ -33,11 +155,7 @@ export function BookingsPage() {
     { key: 'EXPIRED', label: 'Hết hạn giữ chỗ' }
   ];
 
-  const filtered = bookings.filter((b) => {
-    const matchTab = activeTab === 'ALL' || b.status === activeTab;
-    const matchSearch = search.trim() === '' || b.bookingCode.toLowerCase().includes(search.toLowerCase()) || (b.court?.name && b.court.name.toLowerCase().includes(search.toLowerCase()));
-    return matchTab && matchSearch;
-  });
+
 
   return (
     <div>
@@ -53,7 +171,10 @@ export function BookingsPage() {
             {tabs.map((t) => (
               <button
                 key={t.key}
-                onClick={() => setActiveTab(t.key)}
+                onClick={() => {
+                  setActiveTab(t.key);
+                  setPage(0);
+                }}
                 className={`btn btn-sm ${activeTab === t.key ? 'btn-primary' : 'btn-secondary'}`}
               >
                 {t.label}
@@ -66,9 +187,12 @@ export function BookingsPage() {
               type="text"
               className="form-control"
               style={{ height: '36px', fontSize: '0.825rem', paddingRight: '32px' }}
-              placeholder="Tìm mã BK... hoặc tên sân"
+              placeholder="Tìm theo mã đơn đặt sân"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(0);
+              }}
             />
             <Search size={15} style={{ position: 'absolute', right: '10px', top: '11px', color: 'var(--sb-text-muted)' }} />
           </div>
@@ -78,7 +202,25 @@ export function BookingsPage() {
       {/* Bookings List */}
       {loading ? (
         <div style={{ textAlign: 'center', padding: '60px' }}>Đang tải danh sách đặt sân...</div>
-      ) : filtered.length === 0 ? (
+      ) : error ? (
+  <div className="card" style={{
+    padding: '24px',
+    textAlign: 'center'
+  }}>
+    <p style={{ color: 'var(--sb-danger)' }}>
+      {error}
+    </p>
+
+    {canLoad && (
+      <button
+        className="btn btn-primary"
+        onClick={() => setRetry(prev => prev + 1)}
+      >
+        Thử lại
+      </button>
+    )}
+  </div>
+) : filtered.length === 0 ? (
         <EmptyState
           title="Không tìm thấy đơn đặt sân nào"
           description="Bạn chưa có đơn đặt sân nào ở trạng thái này."
@@ -91,7 +233,7 @@ export function BookingsPage() {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {filtered.map((b) => (
-            <div key={b._id} className="card card-hover" style={{ padding: '20px' }}>
+            <div key={b.bookingId} className="card card-hover" style={{ padding: '20px' }}>
               <div style={{
                 display: 'flex',
                 flexWrap: 'wrap',
@@ -123,44 +265,78 @@ export function BookingsPage() {
               }}>
                 <div>
                   <h3 style={{ fontSize: '1.1rem', margin: '0 0 6px' }}>
-                    <Link to={`/account/bookings/${b._id}`} style={{ color: 'var(--sb-text-primary)' }}>
-                      {b.court?.name}
+                    <Link to={`/account/bookings/${b.bookingId}`} style={{ color: 'var(--sb-text-primary)' }}>
+                      {b.court?.name || b.courtId}
                     </Link>
                   </h3>
                   <div style={{ fontSize: '0.875rem', color: 'var(--sb-text-secondary)', marginBottom: '8px' }}>
-                    Cơ sở: <strong>{b.facility?.name}</strong> ({b.facility?.address?.district})
+                    Cơ sở: <strong>
+                      {b.facility?.name || 'Đang cập nhật'}
+                    </strong>
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '16px', fontSize: '0.825rem', color: 'var(--sb-text-muted)' }}>
                     <span><Calendar size={14} style={{ display: 'inline', verticalAlign: 'text-top' }} /> {formatDate(b.items?.[0]?.bookingDate || b.bookingDate)}</span>
                     <span>
                       <Clock size={14} style={{ display: 'inline', verticalAlign: 'text-top' }} />{' '}
-                      Khung giờ: <strong style={{ color: 'var(--sb-primary-700)' }}>{formatBookingTimeSlots(b)}</strong> ({b.totalDurationMinutes || b.duration} phút)
+                      Khung giờ: <strong style={{ color: 'var(--sb-primary-700)' }}>{formatHistoryTimeSlots(b)}</strong> ({b.totalDurationMinutes ?? 0} phút)
                     </span>
                   </div>
                 </div>
 
                 <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px' }}>
                   <div style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--sb-primary-700)' }}>
-                    {formatCurrency(b.priceDetails?.originalAmount ?? b.priceDetails?.finalPrice)}
+                    {formatHistoryAmount(b.priceDetails?.originalAmount)}
                   </div>
                   <div style={{ fontSize: '0.75rem', color: 'var(--sb-text-secondary)' }}>
-                    Đã trả: <strong>{formatCurrency(b.priceDetails?.paidAmount ?? 0)}</strong> • Còn lại: <strong>{formatCurrency(b.priceDetails?.remainingAmount ?? 0)}</strong>
+                    Đã trả: <strong>{formatHistoryAmount(b.priceDetails?.paidAmount)}</strong> • Còn lại: <strong>{formatHistoryAmount(b.priceDetails?.remainingAmount)}</strong>
                   </div>
 
                   <div style={{ display: 'flex', gap: '8px' }}>
                     {b.status === 'COMPLETED' && (
-                      <Link to={`/account/reviews/new/${b._id}`} className="btn btn-outline-primary btn-sm">
+                      <Link to={`/account/reviews/new/${b.bookingId}`} className="btn btn-outline-primary btn-sm">
                         <Star size={14} /> Viết đánh giá
                       </Link>
                     )}
-                    <Link to={`/account/bookings/${b._id}`} className="btn btn-primary btn-sm">
+                    <Link to={`/account/bookings/${b.bookingId}`} className="btn btn-primary btn-sm">
                       Chi tiết đơn
                     </Link>
                   </div>
                 </div>
               </div>
             </div>
+          
           ))}
+        </div>
+      )}
+
+      {!loading && !error && meta &&
+        (meta.totalPages > 1 || page > 0) && (
+        <div style={{
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          gap: '16px',
+          marginTop: '24px'
+        }}>
+          <button
+            className="btn btn-secondary btn-sm"
+            disabled={page === 0}
+            onClick={() => setPage(prev => prev - 1)}
+          >
+            Trang trước
+          </button>
+
+          <span>
+            Trang {page + 1}/{Math.max(1, meta.totalPages)}
+          </span>
+
+          <button
+            className="btn btn-secondary btn-sm"
+            disabled={!meta.hasNext}
+            onClick={() => setPage(prev => prev + 1)}
+          >
+            Trang sau
+          </button>
         </div>
       )}
     </div>
@@ -168,3 +344,4 @@ export function BookingsPage() {
 }
 
 export default BookingsPage;
+
