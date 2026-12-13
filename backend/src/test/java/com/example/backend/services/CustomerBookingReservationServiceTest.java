@@ -14,6 +14,8 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.ListIndexesIterable;
 
+import org.springframework.data.mongodb.core.query.Query;
+import org.mockito.ArgumentCaptor;
 import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -910,6 +912,140 @@ void testGetMyBookingStrictItemAndTotalConsistency() throws Exception {
             service.getMyBooking(TOKEN, mismatchedTotalAmount.getId(), mismatchedTotalAmount.getCreatedAt()).paymentIneligibleCode()
     );
 }
+
+// Kiem tra lay lich su dat san thanh cong
+@Test
+void testGetMyBookingsSuccess() throws Exception {
+    Booking booking = existingBooking();
+
+    when(mongoTemplate.count(any(Query.class), eq(Booking.class)))
+            .thenReturn(1L);
+
+    when(mongoTemplate.find(any(Query.class), eq(Booking.class)))
+            .thenReturn(List.of(booking));
+
+    var result = service.getMyBookings(
+            TOKEN, null, null, 0, 10, "createdAt,desc"
+    );
+
+    assertEquals(1, result.data().size());
+    assertEquals(booking.getId(), result.data().get(0).bookingId());
+    assertEquals(1L, result.meta().get("totalElements"));
+    assertEquals(1L, result.meta().get("totalPages"));
+    assertEquals(false, result.meta().get("hasNext"));
+
+    ArgumentCaptor<Query> captor =
+            ArgumentCaptor.forClass(Query.class);
+
+    verify(mongoTemplate).find(
+            captor.capture(), eq(Booking.class)
+    );
+
+    // Kiem tra truy van chi lay don cua chinh khach hang
+    assertEquals(
+            CUSTOMER_ID,
+            captor.getValue().getQueryObject().get("customerId")
+    );
+}
+
+// Kiem tra khach hang chua dang nhap
+@Test
+void testGetMyBookingsUnauthorized() {
+    when(authHelper.authenticateCustomer(TOKEN))
+            .thenThrow(new AppException(
+                    HttpStatus.UNAUTHORIZED,
+                    "UNAUTHORIZED",
+                    "Vui long dang nhap"
+            ));
+
+    AppException ex = assertThrows(
+            AppException.class,
+            () -> service.getMyBookings(
+                    TOKEN, null, null, 0, 10, "createdAt,desc"
+            )
+    );
+
+    assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
+    verifyNoInteractions(mongoTemplate);
+}
+
+// Kiem tra tai khoan OWNER khong co quyen CUSTOMER
+@Test
+void testGetMyBookingsForbidden() {
+    mockCustomer(List.of("OWNER"));
+
+    AppException ex = assertThrows(
+            AppException.class,
+            () -> service.getMyBookings(
+                    TOKEN, null, null, 0, 10, "createdAt,desc"
+            )
+    );
+
+    assertEquals(HttpStatus.FORBIDDEN, ex.getStatus());
+    verifyNoInteractions(mongoTemplate);
+}
+
+// Kiem tra tham so phan trang khong hop le
+@Test
+void testGetMyBookingsInvalidPagination() {
+    assertThrows(AppException.class,
+            () -> service.getMyBookings(
+                    TOKEN, null, null, -1, 10, "createdAt,desc"
+            ));
+
+    assertThrows(AppException.class,
+            () -> service.getMyBookings(
+                    TOKEN, null, null, 0, 0, "createdAt,desc"
+            ));
+
+    assertThrows(AppException.class,
+            () -> service.getMyBookings(
+                    TOKEN, null, null, 0, 101, "createdAt,desc"
+            ));
+
+    verifyNoInteractions(mongoTemplate);
+}
+
+// Kiem tra bo loc khong hop le
+@Test
+void testGetMyBookingsInvalidFilter() {
+    assertThrows(AppException.class,
+            () -> service.getMyBookings(
+                    TOKEN, "ABC", null, 0, 10, "createdAt,desc"
+            ));
+
+    assertThrows(AppException.class,
+            () -> service.getMyBookings(
+                    TOKEN, null, "a".repeat(101), 0, 10, "createdAt,desc"
+            ));
+
+    assertThrows(AppException.class,
+            () -> service.getMyBookings(
+                    TOKEN, null, null, 0, 10, "customerId,asc"
+            ));
+
+    verifyNoInteractions(mongoTemplate);
+}
+
+// Kiem tra lich su rong
+@Test
+void testGetMyBookingsEmpty() {
+    when(mongoTemplate.count(any(Query.class), eq(Booking.class)))
+            .thenReturn(0L);
+
+    when(mongoTemplate.find(any(Query.class), eq(Booking.class)))
+            .thenReturn(List.of());
+
+    var result = service.getMyBookings(
+            TOKEN, null, null, 0, 10, "createdAt,desc"
+    );
+
+    assertTrue(result.data().isEmpty());
+    assertEquals(0L, result.meta().get("totalElements"));
+    assertEquals(0L, result.meta().get("totalPages"));
+    assertEquals(false, result.meta().get("hasNext"));
+}
+
 
 }
 
