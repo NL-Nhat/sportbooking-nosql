@@ -5,7 +5,8 @@ import com.example.backend.dtos.booking.CreateCustomerBookingRequest;
 import com.example.backend.dtos.response.ApiSuccessResponse;
 import com.example.backend.services.CustomerBookingReservationService;
 import com.example.backend.services.CustomerBookingReservationService.BookingView;
-
+import java.util.List;
+import com.example.backend.services.CustomerBookingReservationService.BookingHistoryItem;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -28,6 +29,55 @@ public class CustomerBookingController {
 
     private final CustomerBookingReservationService
             reservationService;
+
+        @GetMapping("/me")
+        @Operation(summary = "Xem lịch sử đặt sân của khách hàng")
+        public ResponseEntity<ApiSuccessResponse<List<BookingHistoryItem>>>
+        getMyBookings(
+
+                @Parameter(hidden = true)
+                @RequestHeader(
+                        value = HttpHeaders.AUTHORIZATION,
+                        required = false
+                )
+                String authorizationHeader,
+
+                @RequestParam(value = "status", required = false)
+                String status,
+
+                @RequestParam(value = "keyword", required = false)
+                String keyword,
+
+                @RequestParam(value = "page", defaultValue = "0")
+                int page,
+
+                @RequestParam(value = "size", defaultValue = "10")
+                int size,
+
+                @RequestParam(
+                        value = "sort",
+                        defaultValue = "createdAt,desc"
+                )
+                String sort
+        ) {
+        var result = reservationService.getMyBookings(
+                authorizationHeader,
+                status,
+                keyword,
+                page,
+                size,
+                sort
+        );
+
+        return ResponseEntity.ok(
+                ApiSuccessResponse.success(
+                        "Lấy lịch sử đặt sân thành công",
+                        result.data(),
+                        result.meta()
+                )
+        );
+        }
+
     @GetMapping("/{bookingId}")
     @Operation(summary = "Xem chi tiết đơn đặt sân của khách hàng")
     public ResponseEntity<ApiSuccessResponse<BookingView>>

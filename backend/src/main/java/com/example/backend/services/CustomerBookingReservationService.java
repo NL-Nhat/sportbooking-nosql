@@ -1,6 +1,8 @@
-
 package com.example.backend.services;
 
+import org.springframework.data.domain.Sort;
+import java.util.Map;
+import java.util.regex.Pattern;
 import com.example.backend.dtos.booking.CreateCustomerBookingRequest;
 import com.example.backend.exceptions.AppException;
 import com.example.backend.models.Booking;
@@ -101,6 +103,169 @@ public class CustomerBookingReservationService {
             BookingView booking,
             boolean replayed
     ) {}
+
+
+// Du lieu hien thi trong lich su dat san
+public record BookingHistoryItem(
+        String bookingId,
+        String bookingCode,
+        String courtId,
+        String facilityId,
+        List<BookingItem> items,
+        Integer totalDurationMinutes,
+        BookingPriceView priceDetails,
+        String paymentOption,
+        String status,
+        String paymentStatus,
+        Instant holdExpiresAt,
+        Instant cancellationDeadline,
+        Instant createdAt
+) {}
+
+public record BookingHistoryPage(
+        List<BookingHistoryItem> data,
+        Map<String, Object> meta
+) {}
+
+// Lay danh sach don dat san cua khach hang
+public BookingHistoryPage getMyBookings(
+        String authorizationHeader,
+        String status,
+        String keyword,
+        int page,
+        int size,
+        String sort
+) {
+    User customer =
+            authHelper.authenticateCustomer(authorizationHeader);
+
+    if (customer.getRoles() == null
+            || !customer.getRoles().contains("CUSTOMER")) {
+        throw new AppException(
+                HttpStatus.FORBIDDEN,
+                "FORBIDDEN_CUSTOMER_ONLY",
+                "Tài khoản không có quyền xem lịch sử đặt sân"
+        );
+    }
+
+    // Kiem tra phan trang
+    if (page < 0 || size < 1 || size > 100) {
+        throw new AppException(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "Thông tin phân trang không hợp lệ"
+        );
+    }
+
+    // Chi lay don cua khach hang dang dang nhap
+    Criteria criteria = Criteria.where("customerId")
+            .is(customer.getId());
+
+    // Loc theo trang thai
+    if (status != null && !status.isBlank()
+            && !"ALL".equals(status)) {
+
+        if ("HOLD".equals(status)) {
+            status = "PENDING_PAYMENT";
+        }
+
+        if (!Set.of(
+                "PENDING_PAYMENT",
+                "CONFIRMED",
+                "COMPLETED",
+                "CANCELLED",
+                "EXPIRED"
+        ).contains(status)) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "Trạng thái đơn đặt sân không hợp lệ"
+            );
+        }
+
+        criteria.and("status").is(status);
+    }
+
+    // Tim kiem theo ma booking
+    if (keyword != null && !keyword.isBlank()) {
+        if (keyword.length() > 100) {
+            throw new AppException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "Từ khóa tìm kiếm quá dài"
+            );
+        }
+
+        criteria.and("bookingCode").regex(
+                Pattern.compile(
+                        Pattern.quote(keyword.trim()),
+                        Pattern.CASE_INSENSITIVE
+                )
+        );
+    }
+
+    // Kiem tra sap xep
+    Sort.Direction direction;
+
+    if ("createdAt,asc".equals(sort)) {
+        direction = Sort.Direction.ASC;
+    } else if ("createdAt,desc".equals(sort)) {
+        direction = Sort.Direction.DESC;
+    } else {
+        throw new AppException(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "Kiểu sắp xếp không hợp lệ"
+        );
+    }
+
+    Query query = new Query(criteria);
+
+    // Dem tong so don truoc khi phan trang
+    long totalElements =
+            mongoTemplate.count(query, Booking.class);
+
+    query.with(Sort.by(direction, "createdAt", "_id"));
+    query.skip((long) page * size);
+    query.limit(size);
+
+    List<Booking> bookings =
+            mongoTemplate.find(query, Booking.class);
+
+    Instant now = Instant.now();
+
+    List<BookingHistoryItem> data = bookings.stream()
+            .map(booking -> new BookingHistoryItem(
+                    booking.getId(),
+                    booking.getBookingCode(),
+                    booking.getCourtId(),
+                    booking.getFacilityId(),
+                    booking.getItems(),
+                    booking.getTotalDurationMinutes(),
+                    toView(booking, now).priceDetails(),
+                    booking.getPaymentOption(),
+                    booking.getStatus(),
+                    booking.getPaymentStatus(),
+                    booking.getHoldExpiresAt(),
+                    booking.getCancellationDeadline(),
+                    booking.getCreatedAt()
+            ))
+            .toList();
+
+    long totalPages =
+            (totalElements + size - 1) / size;
+
+    Map<String, Object> meta = Map.of(
+            "page", page,
+            "size", size,
+            "totalElements", totalElements,
+            "totalPages", totalPages,
+            "hasNext", (long) page + 1 < totalPages
+    );
+
+    return new BookingHistoryPage(data, meta);
+}
+
 
     // Lay chi tiet booking cua khach hang dang dang nhap
     public BookingView getMyBooking(
