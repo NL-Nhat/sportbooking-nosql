@@ -412,6 +412,21 @@ export function PaymentResultPage() {
           }}>
             {presentation.description}
           </p>
+          {selectedPayment?.provider === 'DEMO' && (
+            <div style={{
+              padding: '12px',
+              marginBottom: '20px',
+              backgroundColor: 'var(--sb-info-bg)',
+              borderRadius: '8px',
+              fontSize: '0.875rem'
+            }}>
+              <strong>Thanh toán mô phỏng (DEMO)</strong>
+              <p style={{ margin: '6px 0 0' }}>
+                Giao dịch phục vụ đồ án, không phát sinh
+                thanh toán tiền thật.
+              </p>
+            </div>
+          )}
 
           {/* Thông tin chi tiết đơn & giao dịch */}
           <div style={{

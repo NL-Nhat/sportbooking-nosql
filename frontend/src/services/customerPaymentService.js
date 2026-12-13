@@ -39,6 +39,32 @@ export const clearPaymentAttempt = (scope) => {
 };
 
 export const customerPaymentService = {
+  // Thanh toan mo phong
+  simulatePayment: async (paymentId, bookingId) => {
+    const response = await apiRequest(
+      `/payments/${encodeURIComponent(paymentId)}/simulate`,
+      {
+        method: 'POST'
+      }
+    );
+
+    const payment = response?.data;
+
+    if (
+      response?.success !== true ||
+      !isValidPaymentRecord(payment, bookingId) ||
+      payment.paymentId !== paymentId ||
+      payment.status !== 'PAID' ||
+      payment.provider !== 'DEMO'
+    ) {
+      throw new ApiClientError(
+        'Chưa thể xác nhận kết quả thanh toán mô phỏng.',
+        { status: 502, errorCode: 'UNCERTAIN_PAYMENT_RESULT' }
+      );
+    }
+
+    return payment;
+  },
   // Tạo yêu cầu thanh toán (PENDING) với Idempotency-Key
   createPayment: async (bookingId, request, idempotencyKey) => {
     const response = await apiRequest(

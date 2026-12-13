@@ -348,15 +348,24 @@ export function PaymentPage() {
     ? savedAttempt.request.paymentOption
     : scopedOption || resolveDefaultPaymentOption(booking);
 
-  const hasOptionMismatchBlocker =
-    VALID_PAYMENT_OPTIONS.includes(booking.paymentOption) &&
-    paymentOption !== booking.paymentOption;
-
   const canCreatePaymentRequest =
+  canStartPayment &&
+  !hasPendingPayment &&
+  !paymentsError;
+
+  const demoEnabled =
+    import.meta.env.DEV &&
+    import.meta.env.VITE_PAYMENT_DEMO_ENABLED === 'true';
+
+  const canSimulatePayment =
+    demoEnabled &&
     canStartPayment &&
-    !hasPendingPayment &&
+    hasPendingPayment &&
     !paymentsError &&
-    !hasOptionMismatchBlocker;
+    pendingPayment.method === 'ONLINE' &&
+    ['DEPOSIT', 'FULL'].includes(pendingPayment.paymentType) &&
+    (!pendingPayment.provider || pendingPayment.provider === 'DEMO') &&
+    !pendingPayment.transactionCode;
 
   const handlePaymentOptionChange = (option) => {
     if (
@@ -436,7 +445,7 @@ export function PaymentPage() {
       clearPaymentAttempt(selectionScope);
       setAttemptRevision((prev) => prev + 1);
       showToast(
-        'Đã tạo yêu cầu thanh toán ở trạng thái chờ thanh toán (PENDING). Chưa ghi nhận thu tiền thực tế.',
+        'Đã tạo yêu cầu thanh toán. Vui lòng tiếp tục xác nhận giao dịch.',
         'info'
       );
       setRetry((previous) => previous + 1);
@@ -482,6 +491,55 @@ export function PaymentPage() {
       setSubmitting(false);
     }
   };
+
+
+  const handleSimulatePayment = async () => {
+    if (
+      submittingRef.current ||
+      !isAuthenticated ||
+      !isCustomer ||
+      !canSimulatePayment
+    ) {
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setSubmitErrorState(null);
+
+    try {
+      await customerPaymentService.simulatePayment(
+        pendingPayment.paymentId,
+        bookingId
+      );
+
+      showToast(
+        'Thanh toán mô phỏng thành công!',
+        'success'
+      );
+
+      setRetry((previous) => previous + 1);
+
+    } catch (err) {
+      const message =
+        err?.message || 'Không thể xác nhận thanh toán mô phỏng.';
+
+      setSubmitErrorState({
+        scope: selectionScope,
+        message
+      });
+
+      showToast(message, 'error');
+
+      // Tai lai du lieu de kiem tra giao dich
+      setRetry((previous) => previous + 1);
+
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
 
   const amountDueNow = canStartPayment
     ? (paymentOption === 'DEPOSIT_20_PERCENT' ? depositRequired : totalAmount)
@@ -782,9 +840,9 @@ export function PaymentPage() {
                 <div>
                   <strong>Đơn đặt sân đã có yêu cầu thanh toán đang chờ thanh toán (PENDING).</strong>
                   <div style={{ marginTop: '4px', lineHeight: 1.5 }}>
-                    Hệ thống hiện chưa tích hợp cổng thanh toán trực tuyến nên giao dịch chưa
-                    được thu tiền thực tế. Bạn không thể tạo thêm yêu cầu mới khi yêu cầu này
-                    đang chờ xử lý.
+                    {demoEnabled
+                        ? 'Vui lòng nhấn nút Thanh toán mô phỏng để hoàn tất đặt sân. Không phát sinh giao dịch tiền thật.'
+                        : 'Yêu cầu đang chờ xác nhận thanh toán. Bạn không thể tạo thêm yêu cầu mới khi giao dịch này đang chờ xử lý.'}
                   </div>
                 </div>
               </div>
@@ -843,7 +901,11 @@ export function PaymentPage() {
                     </div>
                     <div>
                       <span style={{ color: 'var(--sb-text-muted)' }}>Phương thức: </span>
-                      <strong>{PAYMENT_METHOD_LABELS[payment.method] || payment.method}</strong>
+                      <strong>
+                        {payment.provider === 'DEMO'
+                          ? 'Thanh toán mô phỏng'
+                          : PAYMENT_METHOD_LABELS[payment.method] || payment.method}
+                      </strong>
                     </div>
                     <div>
                       <span style={{ color: 'var(--sb-text-muted)' }}>Số tiền: </span>
@@ -854,7 +916,7 @@ export function PaymentPage() {
                     <div>
                       <span style={{ color: 'var(--sb-text-muted)' }}>Mã giao dịch: </span>
                       <strong>
-                        {payment.transactionCode || 'Chưa có (chờ cổng thanh toán)'}
+                        {payment.transactionCode || 'Chưa xác nhận giao dịch'}
                       </strong>
                     </div>
                     <div>
@@ -1045,25 +1107,6 @@ export function PaymentPage() {
               })}
             </div>
 
-            {hasOptionMismatchBlocker && (
-              <div style={{
-                marginTop: '14px',
-                padding: '12px 14px',
-                borderRadius: 'var(--sb-radius-sm)',
-                backgroundColor: 'var(--sb-warning-bg)',
-                border: '1px solid var(--sb-accent-500)',
-                color: '#92400E',
-                fontSize: '0.85rem',
-                lineHeight: 1.5
-              }}>
-                Đơn đặt sân này được khởi tạo với hình thức{' '}
-                <strong>{PAYMENT_OPTION_LABELS[booking.paymentOption] || booking.paymentOption}</strong>.
-                Hệ thống hiện chưa hỗ trợ xác nhận hình thức khác với tùy chọn ban đầu của đơn;
-                vui lòng chọn lại{' '}
-                <strong>{PAYMENT_OPTION_LABELS[booking.paymentOption] || booking.paymentOption}</strong>{' '}
-                để tiếp tục tạo yêu cầu thanh toán.
-              </div>
-            )}
           </div>
         )}
 
@@ -1082,7 +1125,7 @@ export function PaymentPage() {
           {[
             ['Tổng tiền thuê sân', totalAmount],
             ['Tiền cọc 20%', depositRequired],
-            ['Đã thanh toán (thực tế)', actualPaidAmount],
+            ['Đã thanh toán theo hệ thống', actualPaidAmount],
             ['Còn phải thanh toán hiện tại', actualRemainingAmount]
           ].map(([label, amount]) => (
             <div
@@ -1192,6 +1235,22 @@ export function PaymentPage() {
               Xem trạng thái giao dịch
             </Link>
 
+            {demoEnabled && hasPendingPayment && canStartPayment && (
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              onClick={handleSimulatePayment}
+              disabled={!canSimulatePayment || submitting}
+              style={{ width: '100%' }}
+            >
+              <CreditCard size={18} />
+
+              {submitting
+                ? 'Đang xử lý thanh toán...'
+                : `Thanh toán mô phỏng (${formatCurrency(pendingPayment.amount)})`}
+            </button>
+          )}
+
             {!hasPendingPayment && (
               <button
                 type="button"
@@ -1212,8 +1271,9 @@ export function PaymentPage() {
             marginTop: '12px',
             marginBottom: 0
           }}>
-            Hệ thống hiện chưa tích hợp cổng thanh toán trực tuyến. Thao tác trên chỉ tạo yêu cầu
-            thanh toán (PENDING) và giữ nguyên trạng thái chờ thanh toán của đơn đặt sân.
+            {demoEnabled
+              ? 'Thanh toán mô phỏng phục vụ đồ án, không phát sinh giao dịch tiền thật.'
+              : 'Yêu cầu thanh toán cần được máy chủ xác nhận trước khi hoàn tất đặt sân.'}
           </p>
         </div>
 
@@ -1233,8 +1293,7 @@ export function PaymentPage() {
             <strong>Lưu ý về chính sách thanh toán</strong>
             <p style={{ fontSize: '0.85rem', marginTop: '6px', marginBottom: 0 }}>
               Thông tin đơn, thời hạn giữ chỗ và số tiền được kiểm tra trực tiếp bởi máy chủ.
-              Đơn đặt sân chỉ được xác nhận khi có giao dịch được xác thực thành công qua cổng
-              thanh toán; việc tạo yêu cầu thanh toán chưa thực hiện thu tiền.
+              Đơn đặt sân chỉ được xác nhận khi máy chủ xử lý giao dịch thành công.
             </p>
           </div>
         </div>
