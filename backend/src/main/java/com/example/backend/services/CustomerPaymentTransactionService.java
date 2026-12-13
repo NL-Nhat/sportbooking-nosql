@@ -289,6 +289,417 @@ public class CustomerPaymentTransactionService {
         throw transactionUnavailable();
     }
 
+
+// Thong tin thanh toan phan tien con lai
+public record RemainingPaymentInfo(
+        String bookingId,
+        BigDecimal amount,
+        String currency
+) {}
+
+// Kiem tra dieu kien thanh toan phan con lai
+public RemainingPaymentInfo prepareRemainingPayment(
+        String authorizationHeader,
+        String bookingId
+) {
+    User customer = authenticateCustomerOnly(
+            authorizationHeader,
+            "Tài khoản không có quyền thanh toán"
+    );
+
+    validateObjectId(
+            bookingId,
+            "ID đơn đặt sân không hợp lệ"
+    );
+
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElse(null);
+
+    // Kiem tra quyen so huu don
+    if (booking == null ||
+            !Objects.equals(
+                    booking.getCustomerId(),
+                    customer.getId()
+            )) {
+        throw new AppException(
+                HttpStatus.NOT_FOUND,
+                "BOOKING_NOT_FOUND",
+                "Không tìm thấy đơn đặt sân"
+        );
+    }
+
+    // Chi thanh toan don da xac nhan va da dat coc
+    if (!"CONFIRMED".equals(booking.getStatus())
+            || !"DEPOSIT_PAID".equals(booking.getPaymentStatus())
+            || !"DEPOSIT_20_PERCENT".equals(
+                    booking.getPaymentOption()
+            )) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "PAYMENT_STATUS_NOT_ELIGIBLE",
+                "Đơn không đủ điều kiện thanh toán phần còn lại"
+        );
+    }
+
+    PriceDetails price = booking.getPriceDetails();
+
+    // Kiem tra tinh hop le cua so tien
+    if (price == null
+            || price.getOriginalAmount() == null
+            || price.getDepositRequired() == null
+            || price.getPaidAmount() == null
+            || price.getRemainingAmount() == null
+            || !"VND".equals(price.getCurrency())) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "INVALID_PRICE_DETAILS",
+                "Thông tin thanh toán không hợp lệ"
+        );
+    }
+
+    BigDecimal total = price.getOriginalAmount();
+    BigDecimal paid = price.getPaidAmount();
+    BigDecimal deposit = price.getDepositRequired();
+    BigDecimal remaining = price.getRemainingAmount();
+
+    if (total.signum() <= 0
+            || deposit.signum() <= 0
+            || remaining.signum() <= 0
+            || paid.compareTo(deposit) != 0
+            || remaining.compareTo(
+                    total.subtract(paid)
+            ) != 0
+            || deposit.compareTo(
+                    total.multiply(new BigDecimal("0.20"))
+                        .setScale(0, java.math.RoundingMode.HALF_UP)
+            ) != 0) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "INVALID_REMAINING_AMOUNT",
+                "Số tiền còn lại không hợp lệ"
+        );
+    }
+
+    // Kiem tra lich su giao dich
+    List<Payment> payments = paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(
+                    booking.getId()
+            );
+
+    boolean hasValidDeposit = payments.stream()
+            .anyMatch(payment ->
+                    "DEPOSIT".equals(payment.getPaymentType())
+                    && "PAID".equals(payment.getStatus())
+                    && "DEMO".equals(payment.getProvider())
+                    && Objects.equals(
+                            payment.getCustomerId(),
+                            customer.getId()
+                    )
+                    && "VND".equals(payment.getCurrency())
+                    && payment.getAmount() != null
+                    && payment.getAmount()
+                            .compareTo(deposit) == 0
+            );
+
+    if (!hasValidDeposit) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "DEPOSIT_NOT_VERIFIED",
+                "Không tìm thấy giao dịch đặt cọc mô phỏng hợp lệ"
+        );
+    }
+
+    boolean hasBlockingPayment = payments.stream()
+            .anyMatch(payment ->
+                    "PENDING".equals(payment.getStatus())
+                    || "REFUND_PENDING".equals(payment.getStatus())
+                    || ("REMAINING".equals(payment.getPaymentType())
+                        && "PAID".equals(payment.getStatus()))
+            );
+
+    if (hasBlockingPayment) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "PAYMENT_ALREADY_EXISTS",
+                "Đơn đã có giao dịch hoặc đang chờ xử lý"
+        );
+    }
+
+    return new RemainingPaymentInfo(
+            booking.getId(),
+            remaining,
+            price.getCurrency()
+    );
+}
+
+// Kiem tra giao dich thanh toan con lai da duoc ghi nhan
+private CustomerPaymentResponse findRemainingPaymentReplay(
+        String customerId,
+        String bookingId
+) {
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElse(null);
+
+    if (booking == null
+            || !Objects.equals(
+                    booking.getCustomerId(), customerId
+            )) {
+        throw new AppException(
+                HttpStatus.NOT_FOUND,
+                "BOOKING_NOT_FOUND",
+                "Không tìm thấy đơn đặt sân"
+        );
+    }
+
+    Payment payment = mongoTemplate.findOne(
+            Query.query(
+                    Criteria.where("providerEventId")
+                            .is("remaining:" + booking.getId())
+            ),
+            Payment.class
+    );
+
+    if (payment == null) {
+        return null;
+    }
+
+    // Chi tra lai giao dich DEMO cua chinh khach hang
+    if ("DEMO".equals(payment.getProvider())
+            && "REMAINING".equals(payment.getPaymentType())
+            && "PAID".equals(payment.getStatus())
+            && Objects.equals(
+                    payment.getCustomerId(), customerId
+            )
+            && Objects.equals(
+                    payment.getBookingId(), booking.getId()
+            )) {
+        return CustomerPaymentResponse.from(
+                payment, booking
+        );
+    }
+
+    throw new AppException(
+            HttpStatus.CONFLICT,
+            "PAYMENT_ALREADY_EXISTS",
+            "Khoản tiền còn lại đã được ghi nhận"
+    );
+}
+
+// Thanh toan mo phong phan tien con lai
+public CustomerPaymentResponse payRemaining(
+        String authorizationHeader,
+        String bookingId
+) {
+    User customer = authenticateCustomerOnly(
+            authorizationHeader,
+            "Tài khoản không có quyền thanh toán"
+    );
+
+    validateObjectId(
+            bookingId,
+            "ID đơn đặt sân không hợp lệ"
+    );
+
+    String normalizedBookingId =
+            new org.bson.types.ObjectId(bookingId)
+                    .toHexString();
+
+    // Gui lai yeu cau khong tao giao dich moi
+    CustomerPaymentResponse replay =
+            findRemainingPaymentReplay(
+                    customer.getId(),
+                    normalizedBookingId
+            );
+
+    if (replay != null) {
+        return replay;
+    }
+
+    verifyTransactionSupport();
+    verifyPaymentConfirmationIndexes();
+
+    TransactionTemplate transactionTemplate =
+            new TransactionTemplate(
+                    new MongoTransactionManager(
+                            mongoDatabaseFactory
+                    )
+            );
+
+    for (int attempt = 1;
+         attempt <= MAX_TRANSACTION_ATTEMPTS;
+         attempt++) {
+
+        try {
+            return transactionTemplate.execute(status -> {
+
+                // Kiem tra lai trong transaction
+                CustomerPaymentResponse existing =
+                        findRemainingPaymentReplay(
+                                customer.getId(),
+                                normalizedBookingId
+                        );
+
+                if (existing != null) {
+                    return existing;
+                }
+
+                RemainingPaymentInfo info =
+                        prepareRemainingPayment(
+                                authorizationHeader,
+                                normalizedBookingId
+                        );
+
+                Booking booking = bookingRepository
+                        .findById(normalizedBookingId)
+                        .orElseThrow(() -> new AppException(
+                                HttpStatus.NOT_FOUND,
+                                "BOOKING_NOT_FOUND",
+                                "Không tìm thấy đơn đặt sân"
+                        ));
+
+                Instant now = Instant.now();
+
+                // Chi cap nhat neu don van dang da dat coc
+                Query query = Query.query(
+                        Criteria.where("_id")
+                                .is(booking.getId())
+                                .and("customerId")
+                                .is(customer.getId())
+                                .and("status")
+                                .is("CONFIRMED")
+                                .and("paymentStatus")
+                                .is("DEPOSIT_PAID")
+                                .and("priceDetails.remainingAmount")
+                                .is(info.amount())
+                );
+
+                Update update = new Update()
+                        .set(
+                                "priceDetails.paidAmount",
+                                booking.getPriceDetails()
+                                        .getOriginalAmount()
+                        )
+                        .set(
+                                "priceDetails.remainingAmount",
+                                BigDecimal.ZERO
+                        )
+                        .set("paymentStatus", "PAID")
+                        .set("updatedAt", nextDistinctMillis(
+                                now, booking.getUpdatedAt()
+                        ));
+
+                Booking updated = mongoTemplate.findAndModify(
+                        query,
+                        update,
+                        FindAndModifyOptions.options()
+                                .returnNew(true),
+                        Booking.class
+                );
+
+                if (updated == null) {
+                    throw new AppException(
+                            HttpStatus.CONFLICT,
+                            "BOOKING_STATE_CHANGED",
+                            "Trạng thái đơn đã thay đổi. Vui lòng tải lại"
+                    );
+                }
+
+                // Tao giao dich voi ma duy nhat cho moi booking
+                Payment payment = Payment.builder()
+                        .bookingId(booking.getId())
+                        .customerId(customer.getId())
+                        .paymentType("REMAINING")
+                        .amount(info.amount())
+                        .currency(info.currency())
+                        .method("ONLINE")
+                        .provider("DEMO")
+                        .transactionCode(
+                                "REMAINING-" + booking.getId()
+                        )
+                        .providerEventId(
+                                "remaining:" + booking.getId()
+                        )
+                        .status("PAID")
+                        .paidAt(now)
+                        .createdAt(now)
+                        .updatedAt(now)
+                        .build();
+
+                Payment saved =
+                        mongoTemplate.insert(payment);
+
+                return CustomerPaymentResponse.from(
+                        saved, updated
+                );
+            });
+
+        } catch (DuplicateKeyException ex) {
+
+            CustomerPaymentResponse committed =
+                    findRemainingPaymentReplay(
+                            customer.getId(),
+                            normalizedBookingId
+                    );
+
+            if (committed != null) {
+                return committed;
+            }
+
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "DUPLICATE_TRANSACTION_CODE",
+                    "Giao dịch đã tồn tại"
+            );
+
+        } catch (RuntimeException ex) {
+
+            if (ex instanceof AppException) {
+                throw ex;
+            }
+
+            MongoException mongoError =
+                    findMongoException(ex);
+
+            if (mongoError != null
+                    && mongoError.hasErrorLabel(
+                            "UnknownTransactionCommitResult"
+                    )) {
+
+                CustomerPaymentResponse committed =
+                        findRemainingPaymentReplay(
+                                customer.getId(),
+                                normalizedBookingId
+                        );
+
+                if (committed != null) {
+                    return committed;
+                }
+
+                throw transactionUnavailable();
+            }
+
+            if (mongoError != null
+                    && mongoError.hasErrorLabel(
+                            "TransientTransactionError"
+                    )) {
+
+                if (attempt < MAX_TRANSACTION_ATTEMPTS) {
+                    pauseBeforeRetry(attempt);
+                    continue;
+                }
+
+                throw transactionUnavailable();
+            }
+
+            throw ex;
+        }
+    }
+
+    throw transactionUnavailable();
+}
+
     // Thanh toan mo phong cho do an
 public CustomerPaymentResponse simulatePayment(
         String authorizationHeader,

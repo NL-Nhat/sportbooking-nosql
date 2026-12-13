@@ -24,6 +24,12 @@ import com.mongodb.client.MongoClients;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
+import com.example.backend.models.Facility;
+import com.example.backend.repositories.FacilityRepository;
+import com.example.backend.repositories.UserRepository;
+import com.example.backend.security.JwtUtil;
+import com.example.backend.dtos.booking.OwnerBookingDto;
+
 import org.bson.Document;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,6 +68,7 @@ class CustomerPaymentTransactionIntegrationTest {
 
     private MongoClient mongoClient;
     private MongoTemplate mongoTemplate;
+    private SimpleMongoClientDatabaseFactory factory;
     private String databaseName;
 
     private CustomerBookingReservationService reservationService;
@@ -92,7 +99,7 @@ class CustomerPaymentTransactionIntegrationTest {
                 "mongodb://localhost:27017/?replicaSet=rs0&serverSelectionTimeoutMS=5000"
         );
 
-        var factory = new SimpleMongoClientDatabaseFactory(mongoClient, databaseName);
+        factory = new SimpleMongoClientDatabaseFactory(mongoClient, databaseName);
         mongoTemplate = new MongoTemplate(factory);
 
         mongoTemplate.createCollection(Booking.class);
@@ -1066,4 +1073,347 @@ class CustomerPaymentTransactionIntegrationTest {
             executor.shutdownNow();
         }
     }
+
+// Tao booking da thanh toan coc 20%
+private String createDepositedBooking(String key) {
+    String bookingId = createDefaultBooking(
+            "booking-" + key
+    ).booking().bookingId();
+
+    var created = paymentTransactionService.createPayment(
+            CUSTOMER_TOKEN,
+            bookingId,
+            "payment-" + key,
+            new CreateCustomerPaymentRequest(
+                    "DEPOSIT_20_PERCENT"
+            )
+    );
+
+    paymentTransactionService.simulatePayment(
+            CUSTOMER_TOKEN,
+            created.payment().paymentId()
+    );
+
+    return bookingId;
+}
+
+// Kiem tra du lieu sau khi thanh toan du
+private void assertFullyPaid(String bookingId) {
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElseThrow();
+
+    assertEquals("CONFIRMED", booking.getStatus());
+    assertEquals("PAID", booking.getPaymentStatus());
+
+    assertEquals(0, BigDecimal.valueOf(1000000)
+            .compareTo(
+                    booking.getPriceDetails().getPaidAmount()
+            ));
+
+    assertEquals(0, BigDecimal.ZERO.compareTo(
+            booking.getPriceDetails().getRemainingAmount()
+    ));
+
+    var payments = paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId);
+
+    assertEquals(2, payments.size());
+
+    assertEquals(1L, payments.stream()
+            .filter(p ->
+                    "REMAINING".equals(p.getPaymentType())
+                    && "PAID".equals(p.getStatus()))
+            .count());
+
+    assertTrue(
+            bookingSlotRepository.findByBookingId(bookingId)
+                    .stream()
+                    .allMatch(s ->
+                            "BOOKED".equals(s.getStatus()))
+    );
+}
+
+// IT17: Thanh toan 80% va gui lai yeu cau
+@Test
+void testPayRemainingAndReplay() {
+    String bookingId =
+            createDepositedBooking("remaining-replay");
+
+    var result = paymentTransactionService.payRemaining(
+            CUSTOMER_TOKEN,
+            bookingId
+    );
+
+    assertEquals("PAID", result.status());
+    assertEquals("DEMO", result.provider());
+    assertEquals("REMAINING", result.paymentType());
+
+    assertEquals(0, BigDecimal.valueOf(800000)
+            .compareTo(result.amount()));
+
+    assertEquals(
+            "REMAINING-" + bookingId,
+            result.transactionCode()
+    );
+
+    assertFullyPaid(bookingId);
+
+    var replay = paymentTransactionService.payRemaining(
+            CUSTOMER_TOKEN,
+            bookingId
+    );
+
+    assertEquals(
+            result.paymentId(),
+            replay.paymentId()
+    );
+
+    assertFullyPaid(bookingId);
+}
+
+// IT18: Kiem tra quyen so huu
+@Test
+void testPayRemainingAuthorization() {
+    String bookingId =
+            createDepositedBooking("remaining-auth");
+
+    assertEquals(
+            HttpStatus.NOT_FOUND,
+            assertThrows(
+                    AppException.class,
+                    () -> paymentTransactionService.payRemaining(
+                            OTHER_TOKEN,
+                            bookingId
+                    )
+            ).getStatus()
+    );
+
+    assertEquals(
+            HttpStatus.FORBIDDEN,
+            assertThrows(
+                    AppException.class,
+                    () -> paymentTransactionService.payRemaining(
+                            OWNER_TOKEN,
+                            bookingId
+                    )
+            ).getStatus()
+    );
+
+    assertEquals(
+            1,
+            paymentRepository
+                    .findByBookingIdOrderByCreatedAtDesc(bookingId)
+                    .size()
+    );
+}
+
+// IT19: Khong thanh toan 80% neu chua dat coc
+@Test
+void testPayRemainingWithoutDeposit() {
+    String bookingId = createDefaultBooking(
+            "remaining-unpaid"
+    ).booking().bookingId();
+
+    assertThrows(
+            AppException.class,
+            () -> paymentTransactionService.payRemaining(
+                    CUSTOMER_TOKEN,
+                    bookingId
+            )
+    );
+
+    assertTrue(paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId)
+            .isEmpty());
+}
+
+// IT20: Hai yeu cau CUSTOMER dong thoi
+@Test
+void testConcurrentPayRemaining() throws Exception {
+    String bookingId =
+            createDepositedBooking("remaining-concurrent");
+
+    List<Object> results = runConcurrently(
+            () -> paymentTransactionService.payRemaining(
+                    CUSTOMER_TOKEN, bookingId
+            ),
+            () -> paymentTransactionService.payRemaining(
+                    CUSTOMER_TOKEN, bookingId
+            )
+    );
+
+    assertInstanceOf(
+            CustomerPaymentResponse.class,
+            results.get(0)
+    );
+
+    assertInstanceOf(
+            CustomerPaymentResponse.class,
+            results.get(1)
+    );
+
+    var first =
+            (CustomerPaymentResponse) results.get(0);
+
+    var second =
+            (CustomerPaymentResponse) results.get(1);
+
+    assertEquals(
+            first.paymentId(),
+            second.paymentId()
+    );
+
+    assertFullyPaid(bookingId);
+}
+
+// Tao OwnerService dung cung database kiem thu
+private OwnerBookingService createTestOwnerService() {
+    JwtUtil jwtUtil = mock(JwtUtil.class);
+
+    when(jwtUtil.extractUserId(
+            OWNER_TOKEN.substring(7)
+    )).thenReturn(OWNER_ID);
+
+    UserRepository userRepository =
+            mock(UserRepository.class);
+
+    when(userRepository.findById(OWNER_ID))
+            .thenReturn(Optional.of(
+                    User.builder()
+                            .id(OWNER_ID)
+                            .status("ACTIVE")
+                            .roles(List.of("OWNER"))
+                            .build()
+            ));
+
+    FacilityRepository facilityRepository =
+            mock(FacilityRepository.class);
+
+    when(facilityRepository.findById(FACILITY_ID))
+            .thenReturn(Optional.of(
+                    Facility.builder()
+                            .id(FACILITY_ID)
+                            .ownerId(OWNER_ID)
+                            .name("Co so kiem thu")
+                            .build()
+            ));
+
+    return new OwnerBookingService(
+            bookingRepository,
+            bookingSlotRepository,
+            paymentRepository,
+            mock(CourtRepository.class),
+            facilityRepository,
+            userRepository,
+            jwtUtil,
+            factory
+    );
+}
+
+// IT21: CUSTOMER va OWNER thanh toan dong thoi
+@Test
+void testConcurrentCustomerAndOwnerPayment()
+        throws Exception {
+
+    String bookingId =
+            createDepositedBooking("customer-owner");
+
+    OwnerBookingService ownerService =
+            createTestOwnerService();
+
+    List<Object> results = runConcurrently(
+            () -> paymentTransactionService.payRemaining(
+                    CUSTOMER_TOKEN,
+                    bookingId
+            ),
+            () -> ownerService.collectRemainingPayment(
+                    OWNER_TOKEN,
+                    bookingId,
+                    "CASH"
+            )
+    );
+
+    long successCount = results.stream()
+            .filter(result ->
+                    result instanceof CustomerPaymentResponse
+                    || result instanceof OwnerBookingDto
+            )
+            .count();
+
+    assertEquals(1L, successCount);
+
+    for (Object result : results) {
+        if (result instanceof AppException ex) {
+            assertEquals(
+                    HttpStatus.CONFLICT,
+                    ex.getStatus()
+            );
+        }
+    }
+
+    assertFullyPaid(bookingId);
+}
+
+// IT22: Rollback neu insert payment that bai
+@Test
+void testRemainingPaymentRollback() {
+    String bookingId =
+            createDepositedBooking("remaining-rollback");
+
+    // Tao ma giao dich trung trong database test
+    mongoTemplate.insert(
+            Payment.builder()
+                    .bookingId("690200000000000000000077")
+                    .customerId(OTHER_CUSTOMER_ID)
+                    .paymentType("REMAINING")
+                    .transactionCode(
+                            "REMAINING-" + bookingId
+                    )
+                    .providerEventId("test-duplicate")
+                    .amount(BigDecimal.valueOf(800000))
+                    .status("PAID")
+                    .currency("VND")
+                    .build()
+    );
+
+    assertThrows(
+            AppException.class,
+            () -> paymentTransactionService.payRemaining(
+                    CUSTOMER_TOKEN,
+                    bookingId
+            )
+    );
+
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElseThrow();
+
+    assertEquals(
+            "DEPOSIT_PAID",
+            booking.getPaymentStatus()
+    );
+
+    assertEquals(
+            0,
+            BigDecimal.valueOf(200000).compareTo(
+                    booking.getPriceDetails().getPaidAmount()
+            )
+    );
+
+    assertEquals(
+            0,
+            BigDecimal.valueOf(800000).compareTo(
+                    booking.getPriceDetails().getRemainingAmount()
+            )
+    );
+
+    assertEquals(
+            1,
+            paymentRepository
+                    .findByBookingIdOrderByCreatedAtDesc(bookingId)
+                    .size()
+    );
+}
+
 }
