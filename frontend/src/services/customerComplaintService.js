@@ -38,5 +38,40 @@ export const customerComplaintService = {
     }
 
     return complaint;
+  },
+
+  // Lay danh sach khieu nai cua khach hang
+  getMyComplaints: async ({
+    status = 'ALL',
+    page = 0,
+    size = 10
+  } = {}) => {
+
+    const params = new URLSearchParams({
+      status,
+      page: String(page),
+      size: String(size)
+    });
+
+    const response = await apiRequest(
+      `/complaints/me?${params.toString()}`
+    );
+
+    if (
+      response?.success !== true ||
+      !Array.isArray(response?.data) ||
+      !response?.meta ||
+      !Number.isInteger(response.meta.totalPages) ||
+      !Number.isInteger(response.meta.totalElements)
+    ) {
+      throw new Error(
+        'Dữ liệu danh sách khiếu nại không hợp lệ.'
+      );
+    }
+
+    return {
+      data: response.data,
+      meta: response.meta
+    };
   }
 };
