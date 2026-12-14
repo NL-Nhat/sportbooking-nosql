@@ -2,7 +2,7 @@ import { apiRequest } from './apiClient.js';
 
 export const customerComplaintService = {
 
-  // Gui khieu nai qua API that
+  // Gui khieu nai
   createComplaint: async ({
     bookingId,
     subject,
@@ -33,14 +33,13 @@ export const customerComplaintService = {
       );
 
       error.errorCode = 'COMPLAINT_RESULT_UNKNOWN';
-
       throw error;
     }
 
     return complaint;
   },
 
-  // Lay danh sach khieu nai cua khach hang
+  // Lay danh sach khieu nai
   getMyComplaints: async ({
     status = 'ALL',
     page = 0,
@@ -73,5 +72,26 @@ export const customerComplaintService = {
       data: response.data,
       meta: response.meta
     };
+  },
+
+  // Lay chi tiet khieu nai
+  getById: async (id) => {
+
+    const response = await apiRequest(
+      `/complaints/${encodeURIComponent(id)}`
+    );
+
+    const complaint = response?.data;
+
+    if (
+      response?.success !== true ||
+      complaint?.id !== id
+    ) {
+      throw new Error(
+        'Dữ liệu chi tiết khiếu nại không hợp lệ.'
+      );
+    }
+
+    return complaint;
   }
 };
