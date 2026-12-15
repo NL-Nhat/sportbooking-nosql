@@ -602,4 +602,148 @@ class CustomerBookingReservationIntegrationTest {
                 activeSlot.getBookingId()
         );
     }
+
+// Tao du lieu lich su trong database kiem thu
+private Booking historyBooking(
+        String code,
+        String customerId,
+        String status,
+        Instant createdAt
+) {
+    return Booking.builder()
+            .id(new org.bson.types.ObjectId().toHexString())
+            .bookingCode(code)
+            .customerId(customerId)
+            .courtId(COURT_ID)
+            .facilityId(FACILITY_ID)
+            .items(List.of())
+            .status(status)
+            .paymentStatus(
+                    "CONFIRMED".equals(status)
+                            ? "DEPOSIT_PAID" : "UNPAID"
+            )
+            .createdAt(createdAt)
+            .updatedAt(createdAt)
+            .build();
+}
+
+// Kiem tra khong the xem don cua khach hang khac
+@Test
+void testBookingHistoryOwnership() {
+    Instant now = Instant.now();
+
+    mongoTemplate.insert(historyBooking(
+            "SB-MY-001",
+            CUSTOMER_ID,
+            "CONFIRMED",
+            now
+    ));
+
+    mongoTemplate.insert(historyBooking(
+            "SB-OTHER-001",
+            "690100000000000000000099",
+            "CONFIRMED",
+            now
+    ));
+
+    var result = service.getMyBookings(
+            TOKEN, null, null, 0, 10, "createdAt,desc"
+    );
+
+    assertEquals(2L, bookingCount());
+    assertEquals(1, result.data().size());
+    assertEquals("SB-MY-001", result.data().get(0).bookingCode());
+    assertEquals(1L, result.meta().get("totalElements"));
+
+    // Khong the tim don cua nguoi khac bang keyword
+    var other = service.getMyBookings(
+            TOKEN, null, "SB-OTHER", 0, 10, "createdAt,desc"
+    );
+
+    assertTrue(other.data().isEmpty());
+}
+
+// Kiem tra tim kiem, loc va phan trang tren MongoDB
+@Test
+void testBookingHistoryFiltersAndPagination() {
+    Instant now = Instant.now();
+
+    mongoTemplate.insert(historyBooking(
+            "SB-TEST-001",
+            CUSTOMER_ID,
+            "CONFIRMED",
+            now.minusSeconds(120)
+    ));
+
+    mongoTemplate.insert(historyBooking(
+            "SB-TEST-002",
+            CUSTOMER_ID,
+            "PENDING_PAYMENT",
+            now.minusSeconds(60)
+    ));
+
+    mongoTemplate.insert(historyBooking(
+            "SB-TEST-003",
+            CUSTOMER_ID,
+            "CANCELLED",
+            now
+    ));
+
+    // Loc theo trang thai
+    var confirmed = service.getMyBookings(
+            TOKEN, "CONFIRMED", null, 0, 10, "createdAt,desc"
+    );
+
+    assertEquals(1, confirmed.data().size());
+    assertEquals("CONFIRMED", confirmed.data().get(0).status());
+
+    // Tim kiem khong phan biet hoa thuong
+    var search = service.getMyBookings(
+            TOKEN, null, "sb-test-002", 0, 10, "createdAt,desc"
+    );
+
+    assertEquals(1, search.data().size());
+    assertEquals("SB-TEST-002", search.data().get(0).bookingCode());
+
+    // Khong dien giai keyword nhu bieu thuc regex
+    var literal = service.getMyBookings(
+            TOKEN, null, ".*", 0, 10, "createdAt,desc"
+    );
+
+    assertTrue(literal.data().isEmpty());
+
+    // Kiem tra trang thai HOLD tuong thich
+    var pending = service.getMyBookings(
+            TOKEN, "HOLD", null, 0, 10, "createdAt,desc"
+    );
+
+    assertEquals(1, pending.data().size());
+    assertEquals("PENDING_PAYMENT", pending.data().get(0).status());
+
+    // Kiem tra trang dau tien
+    var first = service.getMyBookings(
+            TOKEN, null, null, 0, 1, "createdAt,desc"
+    );
+
+    assertEquals(1, first.data().size());
+    assertEquals(3L, first.meta().get("totalElements"));
+    assertEquals(3L, first.meta().get("totalPages"));
+    assertEquals(true, first.meta().get("hasNext"));
+    assertEquals("SB-TEST-003", first.data().get(0).bookingCode());
+
+    // Kiem tra trang tiep theo
+    var second = service.getMyBookings(
+            TOKEN, null, null, 1, 1, "createdAt,desc"
+    );
+
+    assertEquals("SB-TEST-002", second.data().get(0).bookingCode());
+
+    // Kiem tra sap xep tang dan
+    var ascending = service.getMyBookings(
+            TOKEN, null, null, 0, 1, "createdAt,asc"
+    );
+
+    assertEquals("SB-TEST-001", ascending.data().get(0).bookingCode());
+}
+
 }

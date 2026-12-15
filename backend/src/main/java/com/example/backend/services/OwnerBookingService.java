@@ -17,10 +17,15 @@ import com.example.backend.repositories.FacilityRepository;
 import com.example.backend.repositories.PaymentRepository;
 import com.example.backend.repositories.UserRepository;
 import com.example.backend.security.JwtUtil;
+import com.mongodb.MongoException;
+import org.springframework.dao.DuplicateKeyException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-
+import org.springframework.data.mongodb.MongoDatabaseFactory;
+import org.springframework.data.mongodb.MongoTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.util.function.Supplier;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -50,6 +55,7 @@ public class OwnerBookingService {
     private final FacilityRepository facilityRepository;
     private final UserRepository userRepository;
     private final JwtUtil jwtUtil;
+    private final MongoDatabaseFactory mongoDatabaseFactory;
 
     public List<OwnerBookingDto> getOwnerBookings(
             String authorizationHeader,
@@ -211,116 +217,217 @@ public class OwnerBookingService {
 
         return toDto(booking, customer, facility, court, payments);
     }
-
-    public OwnerBookingDto collectRemainingPayment(
-            String authorizationHeader,
-            String bookingId,
-            String paymentMethod
-    ) {
-        User owner = authenticateOwner(authorizationHeader);
-        Booking booking = findOwnedBookingOrThrow(owner.getId(), bookingId);
-
-        if ("CANCELLED".equalsIgnoreCase(booking.getStatus()) || "EXPIRED".equalsIgnoreCase(booking.getStatus())) {
-            throw new AppException(
-                    HttpStatus.UNPROCESSABLE_ENTITY,
-                    "BOOKING_NOT_ACTIVE",
-                    "Không thể thu tiền còn lại cho đơn đặt sân đã hủy hoặc đã hết hạn"
+    // Xu ly cac thao tac thay doi booking trong transaction
+    
+private OwnerBookingDto runBookingTransaction(
+        Supplier<OwnerBookingDto> action
+) {
+    TransactionTemplate transactionTemplate =
+            new TransactionTemplate(
+                    new MongoTransactionManager(
+                            mongoDatabaseFactory
+                    )
             );
+
+    try {
+        return transactionTemplate.execute(
+                status -> action.get()
+        );
+
+    } catch (DuplicateKeyException ex) {
+        throw new AppException(
+                HttpStatus.CONFLICT,
+                "DUPLICATE_TRANSACTION_CODE",
+                "Giao dịch đã được ghi nhận"
+        );
+
+    } catch (RuntimeException ex) {
+        Throwable cause = ex;
+
+        while (cause != null) {
+            if (cause instanceof MongoException mongoError) {
+
+                if (mongoError.hasErrorLabel(
+                        "UnknownTransactionCommitResult"
+                )) {
+                    throw new AppException(
+                            HttpStatus.SERVICE_UNAVAILABLE,
+                            "TRANSACTION_RESULT_UNKNOWN",
+                            "Chưa xác định kết quả. Vui lòng tải lại đơn"
+                    );
+                }
+
+                if (mongoError.hasErrorLabel(
+                        "TransientTransactionError"
+                )) {
+                    throw new AppException(
+                            HttpStatus.CONFLICT,
+                            "BOOKING_STATE_CHANGED",
+                            "Đơn đang được xử lý. Vui lòng tải lại"
+                    );
+                }
+            }
+
+            cause = cause.getCause();
         }
 
-        if ("PAID".equalsIgnoreCase(booking.getPaymentStatus())) {
+        throw ex;
+    }
+}
+
+    
+public OwnerBookingDto collectRemainingPayment(
+        String authorizationHeader,
+        String bookingId,
+        String paymentMethod
+) {
+    return runBookingTransaction(() -> {
+
+        User owner = authenticateOwner(
+                authorizationHeader
+        );
+
+        Booking booking = findOwnedBookingOrThrow(
+                owner.getId(),
+                bookingId
+        );
+
+        // Chi thu tien don da xac nhan va dat coc
+        if (!"CONFIRMED".equals(booking.getStatus())
+                || !"DEPOSIT_PAID".equals(
+                        booking.getPaymentStatus()
+                )) {
             throw new AppException(
                     HttpStatus.CONFLICT,
-                    "BOOKING_ALREADY_PAID",
-                    "Đơn đặt sân này đã được thanh toán đủ 100%"
+                    "PAYMENT_STATUS_NOT_ELIGIBLE",
+                    "Đơn không đủ điều kiện thu tiền còn lại"
             );
         }
 
-        PriceDetails priceDetails = booking.getPriceDetails();
-        if (priceDetails == null) {
-            throw new AppException(
-                    HttpStatus.UNPROCESSABLE_ENTITY,
-                    "MISSING_PRICE_DETAILS",
-                    "Đơn đặt sân không có thông tin chi tiết giá"
-            );
-        }
+        PriceDetails price = booking.getPriceDetails();
 
-        BigDecimal totalAmount = priceDetails.getOriginalAmount() != null
-                ? priceDetails.getOriginalAmount()
-                : BigDecimal.ZERO;
-        BigDecimal paidAmount = priceDetails.getPaidAmount() != null
-                ? priceDetails.getPaidAmount()
-                : BigDecimal.ZERO;
-        BigDecimal remainingAmount = priceDetails.getRemainingAmount() != null
-                ? priceDetails.getRemainingAmount()
-                : totalAmount.subtract(paidAmount);
-
-        if (remainingAmount.compareTo(BigDecimal.ZERO) <= 0) {
+        if (price == null
+                || price.getOriginalAmount() == null
+                || price.getDepositRequired() == null
+                || price.getPaidAmount() == null
+                || price.getRemainingAmount() == null
+                || !"VND".equals(price.getCurrency())) {
             throw new AppException(
                     HttpStatus.CONFLICT,
-                    "NO_REMAINING_AMOUNT",
-                    "Đơn đặt sân không còn khoản tiền nào cần thu thêm"
+                    "INVALID_PRICE_DETAILS",
+                    "Thông tin chi phí không hợp lệ"
             );
         }
 
-        String normalizedMethod = paymentMethod != null && !paymentMethod.trim().isEmpty()
-                ? paymentMethod.trim().toUpperCase(Locale.ROOT)
-                : "CASH";
-        if (!Set.of("CASH", "BANK_TRANSFER", "ONLINE").contains(normalizedMethod)) {
+        BigDecimal total = price.getOriginalAmount();
+        BigDecimal paid = price.getPaidAmount();
+        BigDecimal remaining = price.getRemainingAmount();
+
+        if (total.signum() <= 0
+                || paid.signum() <= 0
+                || remaining.signum() <= 0
+                || paid.compareTo(
+                        price.getDepositRequired()
+                ) != 0
+                || remaining.compareTo(
+                        total.subtract(paid)
+                ) != 0) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "INVALID_REMAINING_AMOUNT",
+                    "Số tiền còn lại không hợp lệ"
+            );
+        }
+
+        // Kiem tra giao dich da ton tai
+        List<Payment> payments = paymentRepository
+                .findByBookingIdOrderByCreatedAtDesc(
+                        booking.getId()
+                );
+
+        boolean hasBlockingPayment = payments.stream()
+                .anyMatch(payment ->
+                        "PENDING".equals(payment.getStatus())
+                        || "REFUND_PENDING".equals(payment.getStatus())
+                        || ("REMAINING".equals(payment.getPaymentType())
+                            && "PAID".equals(payment.getStatus()))
+                );
+
+        if (hasBlockingPayment) {
+            throw new AppException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_ALREADY_EXISTS",
+                    "Đơn đã có giao dịch hoặc đang chờ xử lý"
+            );
+        }
+
+        String normalizedMethod =
+                paymentMethod == null
+                        ? "CASH"
+                        : paymentMethod.trim()
+                                .toUpperCase(Locale.ROOT);
+
+        if (!Set.of(
+                "CASH",
+                "BANK_TRANSFER",
+                "ONLINE"
+        ).contains(normalizedMethod)) {
             normalizedMethod = "CASH";
         }
 
         Instant now = Instant.now();
-        String txnSuffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase(Locale.ROOT);
-        Payment remainingPayment = Payment.builder()
+
+        // Tao giao dich thu tien tai san
+        Payment payment = Payment.builder()
                 .bookingId(booking.getId())
                 .customerId(booking.getCustomerId())
                 .paymentType("REMAINING")
-                .amount(remainingAmount)
-                .currency(priceDetails.getCurrency() != null ? priceDetails.getCurrency() : "VND")
+                .amount(remaining)
+                .currency(price.getCurrency())
                 .method(normalizedMethod)
                 .provider("AT_VENUE")
-                .transactionCode("CASH-" + txnSuffix)
-                .providerEventId("venue_" + now.toEpochMilli())
+                .transactionCode(
+                        "REMAINING-" + booking.getId()
+                )
+                .providerEventId(
+                        "remaining:" + booking.getId()
+                )
                 .status("PAID")
                 .paidAt(now)
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
 
-        paymentRepository.save(remainingPayment);
+        // Cap nhat booking trong cung transaction
+        price.setPaidAmount(total);
+        price.setRemainingAmount(BigDecimal.ZERO);
 
-        priceDetails.setPaidAmount(totalAmount);
-        priceDetails.setRemainingAmount(BigDecimal.ZERO);
-        booking.setPriceDetails(priceDetails);
+        booking.setPriceDetails(price);
         booking.setPaymentStatus("PAID");
-        if ("PENDING_PAYMENT".equalsIgnoreCase(booking.getStatus())) {
-            booking.setStatus("CONFIRMED");
-            booking.setHoldExpiresAt(null);
-        }
         booking.setUpdatedAt(now);
 
-        Booking savedBooking = bookingRepository.save(booking);
+        bookingRepository.save(booking);
+        paymentRepository.insert(payment);
 
-        // Chuyển các booking_slots đang HOLD sang BOOKED nếu cần
-        List<BookingSlot> slots = bookingSlotRepository.findByBookingId(savedBooking.getId());
-        List<BookingSlot> slotsToUpdate = new ArrayList<>();
-        for (BookingSlot slot : slots) {
-            if ("HOLD".equalsIgnoreCase(slot.getStatus())) {
-                slot.setStatus("BOOKED");
-                slot.setExpiresAt(null);
-                slot.setUpdatedAt(now);
-                slotsToUpdate.add(slot);
-            }
-        }
-        if (!slotsToUpdate.isEmpty()) {
-            bookingSlotRepository.saveAll(slotsToUpdate);
-        }
-
-        return getOwnerBookingDetail(authorizationHeader, savedBooking.getId());
-    }
+        return getOwnerBookingDetail(
+                authorizationHeader,
+                booking.getId()
+        );
+    });
+}
 
     public OwnerBookingDto completeBooking(
+            String authorizationHeader,
+            String bookingId
+    ) {
+        return runBookingTransaction(() ->
+                completeBookingInternal(
+                        authorizationHeader,
+                        bookingId
+                )
+        );
+    }
+    private OwnerBookingDto completeBookingInternal(
             String authorizationHeader,
             String bookingId
     ) {
@@ -353,6 +460,20 @@ public class OwnerBookingService {
     }
 
     public OwnerBookingDto cancelBookingByOwner(
+            String authorizationHeader,
+            String bookingId,
+            String reason
+    ) {
+        return runBookingTransaction(() ->
+                cancelBookingByOwnerInternal(
+                        authorizationHeader,
+                        bookingId,
+                        reason
+                )
+        );
+    }
+
+    private OwnerBookingDto cancelBookingByOwnerInternal(
             String authorizationHeader,
             String bookingId,
             String reason
