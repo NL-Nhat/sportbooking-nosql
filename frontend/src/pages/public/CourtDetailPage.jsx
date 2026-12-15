@@ -1,11 +1,7 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
-import {
-  useParams,
-  useSearchParams,
-  Link
-} from 'react-router-dom';
+import {useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
 
 import { publicCourtService } from '../../services/publicCourtService.js';
 
@@ -389,13 +385,22 @@ export function CourtDetailPage() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
 
-const requestedDate = searchParams.get('date') || '';
+  const requestedDate = searchParams.get('date') || '';
 
-const requestedTime = searchParams.get('time') || '';
+  const requestedTime = searchParams.get('time') || '';
 
-const preferredDate = getPreferredDate(requestedDate);
+  const preferredDate = getPreferredDate(requestedDate);
 
-  const { user } = useAuth();
+  const {
+    user,
+    isAuthenticated,
+    isCustomer,
+    loading: authLoading
+  } = useAuth();
+
+  const navigate = useNavigate();
+
+  const { showToast } = useToast();
 
   // Dữ liệu sân
   const [court, setCourt] = useState(null);
@@ -422,6 +427,12 @@ const [availabilityResult, setAvailabilityResult] =
 // Danh sách ID khung giờ đã chọn
 const [selectedSlotIds, setSelectedSlotIds] =
   useState([]);
+// Lưu các khung giờ được truyền về từ Checkout
+const restoreSelectionRef = useRef({
+  courtId: id,
+  date: requestedDate,
+  slotIds: searchParams.getAll('slot')
+});
 
 // Làm mới lịch sân
 const [availabilityRetry, setAvailabilityRetry] =
@@ -530,17 +541,42 @@ useEffect(() => {
 
     .then((data) => {
 
-      if (active) {
+  if (active) {
 
-        setAvailabilityResult({
-          key: availabilityKey,
-          slots: data.slots,
-          error: ''
-        });
+    setAvailabilityResult({
+      key: availabilityKey,
+      slots: data.slots,
+      error: ''
+    });
 
-      }
+    // Khôi phục các khung giờ đã chọn từ Checkout
+    const savedSelection = restoreSelectionRef.current;
 
-    })
+    if (
+      savedSelection &&
+      savedSelection.courtId === id &&
+      savedSelection.date === selectedDate
+    ) {
+
+      const validSlotIds = data.slots
+
+        .filter((slot) =>
+          savedSelection.slotIds.includes(slot.id) &&
+          canSelectSlot(slot)
+        )
+
+        .map((slot) => slot.id);
+
+      setSelectedSlotIds(validSlotIds);
+
+    }
+
+    // Chỉ khôi phục một lần
+    restoreSelectionRef.current = null;
+
+  }
+
+})
 
     .catch((err) => {
 
@@ -635,6 +671,8 @@ const handleDateChange = (e) => {
 
   const value = e.target.value;
 
+  restoreSelectionRef.current = null;
+
   setSelectedSlotIds([]);
 
   setSelectedDate(
@@ -645,12 +683,75 @@ const handleDateChange = (e) => {
 // Làm mới lịch sân
 const handleRefreshAvailability = () => {
 
+  restoreSelectionRef.current = null;
+
   setSelectedSlotIds([]);
 
   setAvailabilityRetry(
     (previous) => previous + 1
   );
 };
+// Xử lý khi người dùng tiến hành đặt sân
+const handleProceedToCheckout = () => {
+
+  if (authLoading || slotsLoading || slotsError) {
+    return;
+  }
+
+  if (!selectedDate || selectedSlots.length === 0) {
+
+    showToast(
+      'Vui lòng chọn ít nhất một khung giờ.',
+      'warning'
+    );
+
+    return;
+  }
+
+  // Chỉ chuyển ID khung giờ và ngày đã chọn
+  const params = new URLSearchParams();
+
+  params.set('date', selectedDate);
+
+  selectedSlots.forEach((slot) => {
+
+    params.append('slot', slot.id);
+
+  });
+
+  const checkoutUrl =
+    `/checkout/${encodeURIComponent(id)}?${params.toString()}`;
+
+  // Khách chưa đăng nhập
+    if (!isAuthenticated) {
+
+      showToast(
+        'Vui lòng đăng nhập để tiếp tục đặt sân.',
+        'warning'
+      );
+
+      navigate(
+        `/login?redirect=${encodeURIComponent(checkoutUrl)}`
+      );
+
+      return;
+    }
+
+    // Kiểm tra quyền khách hàng
+    if (!isCustomer) {
+
+      showToast(
+        'Tài khoản không có quyền đặt sân.',
+        'warning'
+      );
+
+      return;
+    }
+
+    // Chuyển sang trang xác nhận đặt sân
+    navigate(checkoutUrl);
+  };
+
   // Đang tải dữ liệu
   if (loading) {
 
@@ -2424,7 +2525,14 @@ const handleRefreshAvailability = () => {
 
                   className="btn btn-primary btn-lg"
 
-                  disabled
+                  disabled={
+                    authLoading ||
+                    slotsLoading ||
+                    Boolean(slotsError) ||
+                    selectedSlots.length === 0
+                  }
+
+                  onClick={handleProceedToCheckout}
 
                   style={{ width: '100%' }}
 
@@ -2443,8 +2551,9 @@ const handleRefreshAvailability = () => {
                   textAlign: 'center'
                 }}>
 
-                  Bạn có thể chọn khung giờ và xem tổng tiền.
-                  Chức năng tạo đơn đặt sân sẽ được hoàn thiện ở bước tiếp theo.
+                  Vui lòng chọn khung giờ muốn đặt.
+                  Bạn sẽ được kiểm tra lại lịch sân và xác nhận
+                  thông tin ở bước tiếp theo.
 
                 </p>
 
