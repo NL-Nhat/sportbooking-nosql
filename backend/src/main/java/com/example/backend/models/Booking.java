@@ -58,6 +58,8 @@ public class Booking {
     private PriceDetails priceDetails;
 
     private String paymentOption; // DEPOSIT_20_PERCENT, FULL_PAYMENT
+    
+    private String initialPaymentOption;
 
     private String status;        // PENDING_PAYMENT, CONFIRMED, EXPIRED, CANCELLED, COMPLETED
 
