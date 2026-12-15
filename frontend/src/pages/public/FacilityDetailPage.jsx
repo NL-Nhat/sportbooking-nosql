@@ -4,15 +4,15 @@ import { publicFacilityService } from '../../services/publicFacilityService.js';
 import { favoriteService } from '../../services/favoriteService.js';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { useToast } from '../../contexts/ToastContext.jsx';
-import { formatCurrency, formatDate } from '../../utils/formatters.js';
+import { formatCurrency } from '../../utils/formatters.js';
 import { resolveAssetUrl } from '../../utils/fileUploadHelper.js';
+import { PublicReviews } from '../../components/ui/PublicReviews.jsx';
 import {
   MapPin,
   Clock,
   Star,
   Heart,
-  CheckCircle,
-  MessageSquare
+  CheckCircle
 } from 'lucide-react';
 
 export function FacilityDetailPage() {
@@ -304,62 +304,12 @@ export function FacilityDetailPage() {
             </div>
 
             {/* Đánh giá từ khách hàng */}
-            <div className="card" style={{ padding: '24px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
-                <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <MessageSquare size={20} color="var(--sb-primary-600)" /> Đánh giá từ khách hàng
-                </h3>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, fontSize: '1.1rem' }}>
-                  <Star size={18} fill="var(--sb-warning)" color="var(--sb-warning)" /> {facility.reviewCount > 0
-                    ? `${Number(facility.rating).toFixed(1)} / 5.0`
-                    : 'Chưa cập nhật'}
-                </div>
-              </div>
-
-              {!Array.isArray(facility.reviews) ? (
-                <div style={{ color: 'var(--sb-text-muted)', fontSize: '0.9rem', textAlign: 'center', padding: '20px' }}>
-                  Danh sách đánh giá chưa được tích hợp.
-                </div>
-              ) : facility.reviews.length === 0 ? (
-                <div style={{ color: 'var(--sb-text-muted)', fontSize: '0.9rem', textAlign: 'center', padding: '20px' }}>
-                  Chưa có đánh giá nào cho cơ sở này.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                  {facility.reviews?.map((rev) => (
-                    <div key={rev._id} style={{ borderBottom: '1px solid var(--sb-border-subtle)', paddingBottom: '16px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                        <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{rev.customer?.fullName || 'Khách thể thao'}</div>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>{formatDate(rev.createdAt)}</div>
-                      </div>
-                      <div style={{ display: 'flex', gap: '2px', color: 'var(--sb-warning)', marginBottom: '8px' }}>
-                        {[...Array(rev.rating)].map((_, i) => (
-                          <Star key={i} size={14} fill="currentColor" />
-                        ))}
-                      </div>
-                      <p style={{ fontSize: '0.875rem', color: 'var(--sb-text-secondary)', lineHeight: 1.5, margin: 0 }}>
-                        {rev.content}
-                      </p>
-
-                      {rev.ownerReply && (
-                        <div style={{
-                          marginTop: '12px',
-                          padding: '12px',
-                          backgroundColor: 'var(--sb-primary-50)',
-                          borderRadius: '8px',
-                          fontSize: '0.825rem'
-                        }}>
-                          <div style={{ fontWeight: 600, color: 'var(--sb-primary-900)', marginBottom: '4px' }}>
-                            Phản hồi từ Chủ sân:
-                          </div>
-                          <div style={{ color: 'var(--sb-text-secondary)' }}>{rev.ownerReply.content}</div>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <PublicReviews
+              key={id}
+              facilityId={id}
+              avgRating={facility.rating}
+              reviewCount={facility.reviewCount}
+            />
           </div>
 
           {/* Cột phải: Thông tin liên hệ & Giờ hoạt động */}
