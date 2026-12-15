@@ -76,13 +76,44 @@
 
 
 
+
 - **Bước 3: Kiểm tra & Hiển thị Bảng Khung giờ trống của Sân theo Ngày (`booking_slots`, `blocked_slots`)**
-  - [ ] Làm API lấy trạng thái các khung giờ của sân theo ngày (`GET /api/v1/courts/{courtId}/availability?date=yyyy-MM-dd`):
+  - [x] Làm API lấy trạng thái các khung giờ của sân theo ngày (`GET /api/v1/courts/{courtId}/availability?date=yyyy-MM-dd`).
     - Đọc danh sách `timeSlots` mẫu trong ngày từ collection `operating_hours` của `courtId`.
-    - Đối chiếu từng khung giờ với `blocked_slots` (giờ bảo trì) và `booking_slots` (các slot có `slotDate == date` và `status` thuộc `["HOLD", "BOOKED"]`, bỏ qua các slot `HOLD` đã quá hạn `expiresAt < now`).
+    - Kiểm tra hiệu lực của lịch hoạt động và tính hợp lệ của các khung giờ.
+    - Đối chiếu từng khung giờ với `blocked_slots` và `booking_slots`.
+    - Kiểm tra trạng thái `HOLD`, `BOOKED` và bỏ qua các slot HOLD đã hết hạn.
+    - Không cho đặt các khung giờ đã bắt đầu hoặc đã qua.
     - Tính đơn giá từng khung giờ theo `price_rules` của sân trong ngày đã chọn.
+    - Ưu tiên quy tắc giá theo ngày cụ thể, sau đó theo priority và ID.
+    - Không cho đặt khung giờ chưa có quy tắc giá phù hợp.
     - Trả về danh sách slot gồm: `startTime`, `endTime`, `startAt`, `endAt`, `slotLabel`, `price`, và `availabilityStatus` (`AVAILABLE`, `HOLD`, `BOOKED`, `BLOCKED`).
-  - [ ] Kết nối bảng chọn ngày & chọn nhiều khung giờ trống trên trang Chi tiết sân (`/courts/:id` — `CourtDetailPage.jsx`) với API thật.
+    - Xử lý thời gian theo múi giờ `Asia/Ho_Chi_Minh`.
+  - [x] Bổ sung `PublicCourtAvailabilityService.java` để xử lý nghiệp vụ kiểm tra lịch sân.
+  - [x] Bổ sung `PublicCourtAvailabilityController.java` để cung cấp API công khai cho khách vãng lai và khách hàng.
+  - [x] Bổ sung phương thức `getAvailability()` trong `publicCourtService.js`.
+  - [x] Kết nối bảng chọn ngày và chọn nhiều khung giờ trống trên trang Chi tiết sân (`/courts/:id` — `CourtDetailPage.jsx`) với API thật.
+  - [x] Phân biệt các trạng thái khung giờ bằng màu sắc và nội dung hiển thị.
+  - [x] Cho phép chọn, bỏ chọn nhiều khung giờ còn trống.
+  - [x] Tự động tính tổng tiền dự kiến dựa trên giá Backend trả về.
+  - [x] Hiển thị danh sách khung giờ đã chọn trong phần thông tin đặt sân.
+  - [x] Xóa lựa chọn cũ khi thay đổi ngày hoặc làm mới lịch sân.
+  - [x] Xử lý trạng thái loading, empty, error và thử lại khi tải lịch thất bại.
+  - [x] Ngăn kết quả API của ngày cũ ghi đè dữ liệu ngày mới.
+  - [x] Giữ thông tin ngày giờ mong muốn từ trang tìm kiếm.
+  - [x] Bổ sung 20 unit test trong `PublicCourtAvailabilityServiceTest.java`.
+
+  **Ghi chú:**
+  - Mỗi phần tử trong `operating_hours.timeSlots` là một khung giờ cho thuê theo cấu hình hiện tại.
+  - Việc lựa chọn khung giờ chưa tạo booking hoặc giữ chỗ trong Database.
+  - Lịch trống và tổng tiền chỉ phản ánh dữ liệu tại thời điểm kiểm tra.
+  - Backend sẽ kiểm tra lại lịch trống và giá khi tạo booking tại Bước 4.
+  - Cần thống nhất quy tắc tính giá với phân hệ OWNER trước khi tích hợp đặt sân.
+  - Chức năng tạo đơn đặt sân và Checkout sẽ được tích hợp tại Bước 4.
+  - Kiểm thử giao diện với trạng thái BOOKED và HOLD sẽ được thực hiện lại khi có dữ liệu đặt sân thực tế.
+  - Không thay đổi cấu trúc Database, Model, Repository, CSS dùng chung hoặc mã nguồn thuộc phân hệ OWNER, ADMIN.
+
+
 
 - **Bước 4: Chọn nhiều khung giờ, Nhập thông tin & Tạo đơn Giữ chỗ 1 giờ — `HOLD` (`bookings`, `booking_slots`)**
   - [ ] Kiểm tra giao diện trang Xác nhận đặt sân (`/checkout/:courtId` — `CheckoutPage.jsx`): hiển thị danh sách nhiều khung giờ khách đã chọn, tự động điền sẵn Họ tên và Số điện thoại từ tài khoản đang đăng nhập (chỉ nhập thông tin cá nhân & ghi chú, chưa chọn phương thức thanh toán ở bước này).
