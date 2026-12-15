@@ -2026,4 +2026,397 @@ void testConcurrentOwnerCollectionAndCancellation()
     }
 }
 
+// Gia lap booking da qua han giu cho
+private void forceHoldExpired(String bookingId) {
+
+    Instant expiredAt = Instant.now().minusSeconds(60);
+
+    mongoTemplate.updateFirst(
+            Query.query(
+                    Criteria.where("_id").is(bookingId)
+            ),
+            new Update().set("holdExpiresAt", expiredAt),
+            Booking.class
+    );
+
+    mongoTemplate.updateMulti(
+            Query.query(
+                    Criteria.where("bookingId").is(bookingId)
+            ),
+            new Update().set("expiresAt", expiredAt),
+            BookingSlot.class
+    );
+}
+
+// Kiem tra booking da het han va giai phong slot
+private void assertExpiredBooking(String bookingId) {
+
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElseThrow();
+
+    assertEquals("EXPIRED", booking.getStatus());
+    assertEquals("UNPAID", booking.getPaymentStatus());
+
+    assertEquals(0, BigDecimal.ZERO.compareTo(
+            booking.getPriceDetails().getPaidAmount()
+    ));
+
+    List<BookingSlot> slots =
+            bookingSlotRepository.findByBookingId(bookingId);
+
+    assertEquals(2, slots.size());
+
+    assertTrue(slots.stream().allMatch(slot ->
+            "RELEASED".equals(slot.getStatus())
+            && slot.getExpiresAt() == null
+    ));
+}
+
+// IT36: Scheduler xu ly booking het han
+@Test
+void testExpireBookingAndReleaseSlots() {
+
+    String bookingId = createDefaultBooking(
+            "expiration-36"
+    ).booking().bookingId();
+
+    forceHoldExpired(bookingId);
+
+    BookingExpirationService service =
+            new BookingExpirationService(
+                    mongoTemplate,
+                    factory
+            );
+
+    BookingExpirationScheduler scheduler =
+            new BookingExpirationScheduler(
+                    mongoTemplate,
+                    service
+            );
+
+    scheduler.processExpiredBookings();
+
+    assertExpiredBooking(bookingId);
+
+    assertTrue(paymentRepository
+            .findByBookingIdOrderByCreatedAtDesc(bookingId)
+            .isEmpty());
+
+    // Chay lai khong duoc thay doi du lieu
+    scheduler.processExpiredBookings();
+
+    assertFalse(service.expireBooking(
+            bookingId,
+            Instant.now()
+    ));
+
+    assertExpiredBooking(bookingId);
+}
+
+// IT37: Khong xu ly booking chua het han
+@Test
+void testDoNotExpireActiveHold() {
+
+    String bookingId = createDefaultBooking(
+            "expiration-37"
+    ).booking().bookingId();
+
+    BookingExpirationService service =
+            new BookingExpirationService(
+                    mongoTemplate,
+                    factory
+            );
+
+    BookingExpirationScheduler scheduler =
+            new BookingExpirationScheduler(
+                    mongoTemplate,
+                    service
+            );
+
+    scheduler.processExpiredBookings();
+
+    assertFalse(service.expireBooking(
+            bookingId,
+            Instant.now()
+    ));
+
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElseThrow();
+
+    assertEquals("PENDING_PAYMENT", booking.getStatus());
+
+    assertTrue(bookingSlotRepository
+            .findByBookingId(bookingId)
+            .stream()
+            .allMatch(slot ->
+                    "HOLD".equals(slot.getStatus())
+            ));
+}
+
+// IT38: Khong giai phong booking da dat coc
+@Test
+void testDoNotExpireDepositedBooking() {
+
+    String bookingId =
+            createDepositedBooking("expiration-38");
+
+    BookingExpirationService service =
+            new BookingExpirationService(
+                    mongoTemplate,
+                    factory
+            );
+
+    assertFalse(service.expireBooking(
+            bookingId,
+            Instant.now()
+    ));
+
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElseThrow();
+
+    assertEquals("CONFIRMED", booking.getStatus());
+    assertEquals("DEPOSIT_PAID", booking.getPaymentStatus());
+
+    assertTrue(bookingSlotRepository
+            .findByBookingId(bookingId)
+            .stream()
+            .allMatch(slot ->
+                    "BOOKED".equals(slot.getStatus())
+            ));
+}
+
+// IT39: Khong giai phong booking da thanh toan du
+@Test
+void testDoNotExpireFullyPaidBooking() {
+
+    String bookingId =
+            createDepositedBooking("expiration-39");
+
+    paymentTransactionService.payRemaining(
+            CUSTOMER_TOKEN,
+            bookingId
+    );
+
+    BookingExpirationService service =
+            new BookingExpirationService(
+                    mongoTemplate,
+                    factory
+            );
+
+    assertFalse(service.expireBooking(
+            bookingId,
+            Instant.now()
+    ));
+
+    assertFullyPaid(bookingId);
+}
+
+// IT40: Dat lai khung gio sau khi booking het han
+@Test
+void testRebookAfterExpiration() {
+
+    String bookingId = createDefaultBooking(
+            "expiration-40"
+    ).booking().bookingId();
+
+    forceHoldExpired(bookingId);
+
+    BookingExpirationService service =
+            new BookingExpirationService(
+                    mongoTemplate,
+                    factory
+            );
+
+    assertTrue(service.expireBooking(
+            bookingId,
+            Instant.now()
+    ));
+
+    assertExpiredBooking(bookingId);
+
+    String newBookingId = createDefaultBooking(
+            "rebook-expiration-40"
+    ).booking().bookingId();
+
+    assertNotEquals(bookingId, newBookingId);
+
+    List<BookingSlot> newSlots =
+            bookingSlotRepository.findByBookingId(newBookingId);
+
+    assertEquals(2, newSlots.size());
+
+    assertTrue(newSlots.stream().allMatch(slot ->
+            "HOLD".equals(slot.getStatus())
+    ));
+
+    // Booking cu van giu lich su EXPIRED
+    assertExpiredBooking(bookingId);
+}
+
+// IT41: Tu choi thanh toan DEMO sau khi het han
+@Test
+void testRejectPaymentAfterExpiration() {
+
+    String bookingId = createDefaultBooking(
+            "expiration-41"
+    ).booking().bookingId();
+
+    var created = paymentTransactionService.createPayment(
+            CUSTOMER_TOKEN,
+            bookingId,
+            "payment-expiration-41",
+            new CreateCustomerPaymentRequest(
+                    "DEPOSIT_20_PERCENT"
+            )
+    );
+
+    forceHoldExpired(bookingId);
+
+    BookingExpirationService service =
+            new BookingExpirationService(
+                    mongoTemplate,
+                    factory
+            );
+
+    assertTrue(service.expireBooking(
+            bookingId,
+            Instant.now()
+    ));
+
+    assertThrows(
+            AppException.class,
+            () -> paymentTransactionService.simulatePayment(
+                    CUSTOMER_TOKEN,
+                    created.payment().paymentId()
+            )
+    );
+
+    assertExpiredBooking(bookingId);
+
+    Payment payment = paymentRepository
+            .findById(created.payment().paymentId())
+            .orElseThrow();
+
+    assertEquals("PENDING", payment.getStatus());
+}
+
+// IT42: Scheduler va xac nhan thanh toan muon dong thoi
+@Test
+void testConcurrentExpirationAndLatePayment()
+        throws Exception {
+
+    String bookingId = createDefaultBooking(
+            "expiration-42"
+    ).booking().bookingId();
+
+    var created = paymentTransactionService.createPayment(
+            CUSTOMER_TOKEN,
+            bookingId,
+            "payment-expiration-42",
+            new CreateCustomerPaymentRequest(
+                    "DEPOSIT_20_PERCENT"
+            )
+    );
+
+    forceHoldExpired(bookingId);
+
+    BookingExpirationService service =
+            new BookingExpirationService(
+                    mongoTemplate,
+                    factory
+            );
+
+    BookingExpirationScheduler scheduler =
+            new BookingExpirationScheduler(
+                    mongoTemplate,
+                    service
+            );
+
+    runConcurrently(
+            () -> {
+                scheduler.processExpiredBookings();
+                return true;
+            },
+            () -> paymentTransactionService.confirmVerifiedPayment(
+                    new TrustedPaymentConfirmation(
+                            created.payment().paymentId(),
+                            "TRUSTED_PROVIDER",
+                            "TXN-EXPIRATION-42",
+                            "EVT-EXPIRATION-42",
+                            BigDecimal.valueOf(200000),
+                            "VND",
+                            Instant.now()
+                    )
+            )
+    );
+
+    assertExpiredBooking(bookingId);
+
+    Payment payment = paymentRepository
+            .findById(created.payment().paymentId())
+            .orElseThrow();
+
+    // Giao dich thu tien muon can doi soat hoan tien
+    assertEquals("REFUND_PENDING", payment.getStatus());
+}
+
+// IT43: Rollback khi giai phong slot that bai
+@Test
+void testExpirationRollback() {
+
+    String bookingId = createDefaultBooking(
+            "expiration-43"
+    ).booking().bookingId();
+
+    forceHoldExpired(bookingId);
+
+    // Tao validator chi trong database kiem thu
+    // Khong cho phep slot chuyen sang RELEASED
+    mongoTemplate.executeCommand(
+            new Document("collMod", "booking_slots")
+                    .append(
+                            "validator",
+                            new Document(
+                                    "status",
+                                    new Document("$ne", "RELEASED")
+                            )
+                    )
+                    .append("validationAction", "error")
+                    .append("validationLevel", "strict")
+    );
+
+    BookingExpirationService service =
+            new BookingExpirationService(
+                    mongoTemplate,
+                    factory
+            );
+
+    assertThrows(
+            RuntimeException.class,
+            () -> service.expireBooking(
+                    bookingId,
+                    Instant.now()
+            )
+    );
+
+    // Booking phai rollback ve trang thai ban dau
+    Booking booking = bookingRepository
+            .findById(bookingId)
+            .orElseThrow();
+
+    assertEquals("PENDING_PAYMENT", booking.getStatus());
+
+    List<BookingSlot> slots =
+            bookingSlotRepository.findByBookingId(bookingId);
+
+    assertEquals(2, slots.size());
+
+    assertTrue(slots.stream().allMatch(slot ->
+            "HOLD".equals(slot.getStatus())
+    ));
+}
+
 }

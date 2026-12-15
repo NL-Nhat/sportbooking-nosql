@@ -593,6 +593,35 @@ const handlePayRemaining = async () => {
           </button>
         </div>
 
+{booking.status === 'EXPIRED' && (
+  <div
+    role="status"
+    style={{
+      marginTop: '20px',
+      padding: '16px',
+      borderRadius: '8px',
+      backgroundColor: 'var(--sb-danger-bg)',
+      color: 'var(--sb-danger)',
+      border: '1px solid var(--sb-border)'
+    }}
+  >
+    <strong>Đơn đặt sân đã hết hạn giữ chỗ</strong>
+
+    <p style={{ marginTop: '8px' }}>
+      Bạn chưa hoàn tất thanh toán trong thời hạn
+      giữ chỗ. Các khung giờ đã được giải phóng.
+    </p>
+
+    <Link
+      to="/"
+      className="btn btn-primary"
+      style={{ marginTop: '12px' }}
+    >
+      Đặt sân mới
+    </Link>
+  </div>
+)}
+
         {hasDemoPayment && (
           <div style={{
             marginTop: '20px',
