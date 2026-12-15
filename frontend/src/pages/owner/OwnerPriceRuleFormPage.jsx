@@ -276,13 +276,10 @@ export function OwnerPriceRuleFormPage() {
               <input
                 type="text"
                 className="form-control"
-                placeholder="Ví dụ: 2026-04-30, 2026-05-01, 2026-09-02 (để trống nếu chỉ áp dụng theo thứ)"
+                placeholder="VD: 2026-04-30"
                 value={specificDatesInput}
                 onChange={(e) => setSpecificDatesInput(e.target.value)}
               />
-              <small style={{ color: 'var(--sb-text-muted)', fontSize: '0.78rem' }}>
-                Định dạng yyyy-MM-dd, phân tách bằng dấu phẩy. Quy tắc có ngày đặc biệt trùng ngày khách đặt sẽ được ưu tiên áp dụng trước quy tắc theo thứ.
-              </small>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
@@ -342,7 +339,7 @@ export function OwnerPriceRuleFormPage() {
                   className="form-control"
                   value={pricePerSlot}
                   onChange={(e) => setPricePerSlot(e.target.value)}
-                  step={10000}
+                  step={1000}
                   min={1000}
                   required
                 />

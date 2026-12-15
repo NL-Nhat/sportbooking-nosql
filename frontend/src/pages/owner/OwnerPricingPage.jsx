@@ -135,7 +135,7 @@ export function OwnerPricingPage() {
       <div className="card" style={{ padding: '20px', marginBottom: '24px' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'flex-end' }}>
           <div style={{ flex: '1 1 280px', maxWidth: '400px' }}>
-            <label className="form-label">Chọn sân:</label>
+            <label className="form-label">Chọn sân: </label>
             <select
               className="form-control"
               value={selectedCourtId}
