@@ -137,14 +137,11 @@ public class CustomerPaymentTransactionService {
             );
         }
 
-        verifyTransactionSupport();
-
-        TransactionTemplate transactionTemplate =
-                new TransactionTemplate(new MongoTransactionManager(mongoDatabaseFactory));
+        boolean supportsTransactions = isTransactionSupported();
 
         for (int attempt = 1; attempt <= MAX_TRANSACTION_ATTEMPTS; attempt++) {
             try {
-                return transactionTemplate.execute(status -> {
+                return executeWithTransactionIfSupported(supportsTransactions, () -> {
                     Payment previous = mongoTemplate.findById(paymentId, Payment.class);
                     Booking currentBooking = mongoTemplate.findById(bookingId, Booking.class);
 
@@ -517,22 +514,15 @@ public CustomerPaymentResponse payRemaining(
         return replay;
     }
 
-    verifyTransactionSupport();
+    boolean supportsTransactions = isTransactionSupported();
     verifyPaymentConfirmationIndexes();
-
-    TransactionTemplate transactionTemplate =
-            new TransactionTemplate(
-                    new MongoTransactionManager(
-                            mongoDatabaseFactory
-                    )
-            );
 
     for (int attempt = 1;
          attempt <= MAX_TRANSACTION_ATTEMPTS;
          attempt++) {
 
         try {
-            return transactionTemplate.execute(status -> {
+            return executeWithTransactionIfSupported(supportsTransactions, () -> {
 
                 // Kiem tra lai trong transaction
                 CustomerPaymentResponse existing =
@@ -743,22 +733,15 @@ public CancellationResult cancelBooking(
             new org.bson.types.ObjectId(bookingId)
                     .toHexString();
 
-    verifyTransactionSupport();
+    boolean supportsTransactions = isTransactionSupported();
     verifyPaymentConfirmationIndexes();
-
-    TransactionTemplate transactionTemplate =
-            new TransactionTemplate(
-                    new MongoTransactionManager(
-                            mongoDatabaseFactory
-                    )
-            );
 
     for (int attempt = 1;
          attempt <= MAX_TRANSACTION_ATTEMPTS;
          attempt++) {
 
         try {
-            return transactionTemplate.execute(status ->
+            return executeWithTransactionIfSupported(supportsTransactions, () ->
                     cancelBookingInternal(
                             customer.getId(),
                             normalizedId,
@@ -1238,7 +1221,7 @@ public CustomerPaymentResponse simulatePayment(
             Instant fixedNow
     ) {
         validateTrustedConfirmation(confirmation);
-        verifyTransactionSupport();
+        boolean supportsTransactions = isTransactionSupported();
         verifyPaymentConfirmationIndexes();
 
         Payment existingByEvent = mongoTemplate.findOne(
@@ -1249,12 +1232,9 @@ public CustomerPaymentResponse simulatePayment(
             return handleDuplicateProviderEvent(existingByEvent, confirmation);
         }
 
-        TransactionTemplate transactionTemplate =
-                new TransactionTemplate(new MongoTransactionManager(mongoDatabaseFactory));
-
         for (int attempt = 1; attempt <= MAX_TRANSACTION_ATTEMPTS; attempt++) {
             try {
-                return transactionTemplate.execute(status -> {
+                return executeWithTransactionIfSupported(supportsTransactions, () -> {
                     Payment duplicateEvent = mongoTemplate.findOne(
                             Query.query(Criteria.where("providerEventId")
                                     .is(confirmation.providerEventId())),
@@ -1780,19 +1760,23 @@ return confirmBookingAndSlotsAtomically(
                 : Instant.ofEpochMilli(prevMillis + 1);
     }
 
-    private void verifyTransactionSupport() {
+    private boolean isTransactionSupported() {
         Document hello = mongoTemplate.executeCommand(new Document("hello", 1));
-        boolean supportsTransactions =
-                hello.getString("setName") != null
-                || "isdbgrid".equals(hello.getString("msg"));
+        return hello != null
+                && (hello.getString("setName") != null
+                || "isdbgrid".equals(hello.getString("msg")));
+    }
 
+    private <T> T executeWithTransactionIfSupported(
+            boolean supportsTransactions,
+            java.util.function.Supplier<T> action
+    ) {
         if (!supportsTransactions) {
-            throw new AppException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "TRANSACTION_NOT_AVAILABLE",
-                    "Database chưa hỗ trợ transaction để xử lý giao dịch thanh toán an toàn"
-            );
+            return action.get();
         }
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(new MongoTransactionManager(mongoDatabaseFactory));
+        return transactionTemplate.execute(status -> action.get());
     }
 
     private void verifyPaymentConfirmationIndexes() {

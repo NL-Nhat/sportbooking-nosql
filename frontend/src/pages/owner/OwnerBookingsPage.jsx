@@ -97,7 +97,7 @@ export function OwnerBookingsPage() {
             <input
               type="text"
               className="form-control"
-              placeholder="Tìm mã đơn, tên hoặc SĐT khách..."
+              placeholder="Tìm tên hoặc SĐT khách..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{ paddingRight: '36px' }}
@@ -211,10 +211,9 @@ export function OwnerBookingsPage() {
             <table className="sb-table">
               <thead>
                 <tr>
-                  <th>Mã đơn</th>
                   <th>Khách đặt sân</th>
                   <th>Sân thi đấu</th>
-                  <th>Ngày thi đấu</th>
+                  <th>Ngày</th>
                   <th>Khung giờ đặt sân</th>
                   <th>Tổng tiền</th>
                   <th>Thanh toán</th>
@@ -234,7 +233,6 @@ export function OwnerBookingsPage() {
 
                   return (
                     <tr key={bookingId}>
-                      <td style={{ fontWeight: 800, fontFamily: 'monospace' }}>{b.bookingCode}</td>
                       <td>
                         <div style={{ fontWeight: 600 }}>{b.customer?.fullName || 'Khách hàng'}</div>
                         <div style={{ fontSize: '0.75rem', color: 'var(--sb-text-muted)' }}>

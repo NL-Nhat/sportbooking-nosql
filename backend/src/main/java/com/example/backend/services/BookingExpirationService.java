@@ -30,11 +30,18 @@ public class BookingExpirationService {
 
     private final MongoDatabaseFactory mongoDatabaseFactory;
 
-    // Xu ly mot booking het han trong MongoDB Transaction
+    // Xu ly mot booking het han (dung MongoDB Transaction neu Replica Set/Atlas, hoac truc tiep neu Standalone)
     public boolean expireBooking(
             String bookingId,
             Instant now
     ) {
+        org.bson.Document hello = mongoTemplate.executeCommand(new org.bson.Document("hello", 1));
+        boolean supportsTransactions = hello != null
+                && (hello.getString("setName") != null || "isdbgrid".equals(hello.getString("msg")));
+
+        if (!supportsTransactions) {
+            return expireBookingInternal(bookingId, now);
+        }
 
         TransactionTemplate transactionTemplate =
                 new TransactionTemplate(

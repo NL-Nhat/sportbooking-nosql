@@ -10,7 +10,7 @@ export function PublicFooter() {
       backgroundColor: '#123B32',
       color: '#FFFFFF',
       paddingTop: '64px',
-      paddingBottom: '80px', // Chừa chỗ cho DemoAccountSwitcher floating
+      paddingBottom: '48px',
       borderTop: '1px solid rgba(255, 255, 255, 0.1)',
       marginTop: '64px'
     }}>

@@ -272,9 +272,12 @@ class CustomerBookingReservationServiceTest {
         verifyNoInteractions(mongoTemplate);
     }
 
-    // TC04: MongoDB khong ho tro transaction
+    // TC04: MongoDB Standalone (khong co Replica Set) van tao don an toan bang Partial Unique Index
     @Test
-    void testTransactionNotAvailable() throws Exception {
+    @SuppressWarnings("unchecked")
+    void testStandaloneMongoFallbackWithoutTransaction() throws Exception {
+        Booking preparedBooking = existingBooking();
+
         when(mongoTemplate.findById(
                 expectedBookingId(),
                 Booking.class
@@ -286,29 +289,59 @@ class CustomerBookingReservationServiceTest {
                 new Document("isWritablePrimary", true)
         );
 
-        AppException ex = assertThrows(
-                AppException.class,
-                () -> service.createBooking(
-                        TOKEN,
-                        KEY,
-                        request("Kiem thu")
+        MongoCollection<Document> collection =
+                mock(MongoCollection.class);
+        ListIndexesIterable<Document> indexes =
+                mock(ListIndexesIterable.class);
+        MongoCursor<Document> cursor =
+                mock(MongoCursor.class);
+
+        Document validSlotIndex = new Document("unique", true)
+                .append("key", new Document("courtId", 1).append("slotDate", 1).append("startAt", 1))
+                .append("partialFilterExpression",
+                        new Document("status", new Document("$in", List.of("HOLD", "BOOKED"))));
+
+        when(mongoTemplate.getCollection("booking_slots"))
+                .thenReturn(collection);
+        when(collection.listIndexes())
+                .thenReturn(indexes);
+        when(indexes.iterator())
+                .thenReturn(cursor);
+        when(cursor.hasNext())
+                .thenReturn(true, false);
+        when(cursor.next())
+                .thenReturn(validSlotIndex);
+
+        com.example.backend.models.BookingSlot slot =
+                com.example.backend.models.BookingSlot.builder()
+                        .courtId(COURT_ID)
+                        .slotDate(date.toString())
+                        .startAt(preparedBooking.getItems().get(0).getStartAt())
+                        .endAt(preparedBooking.getItems().get(0).getEndAt())
+                        .status("HOLD")
+                        .build();
+
+        when(bookingService.prepareBooking(
+                TOKEN,
+                request("Kiem thu")
+        )).thenReturn(
+                new CustomerBookingService.PreparedBooking(
+                        preparedBooking,
+                        List.of(slot)
                 )
         );
 
-        assertEquals(
-                HttpStatus.SERVICE_UNAVAILABLE,
-                ex.getStatus()
+        var result = service.createBooking(
+                TOKEN,
+                KEY,
+                request("Kiem thu")
         );
 
-        assertEquals(
-                "TRANSACTION_NOT_AVAILABLE",
-                ex.getErrorCode()
-        );
-
-        verifyNoInteractions(
-                bookingService,
-                mongoDatabaseFactory
-        );
+        assertFalse(result.replayed());
+        assertEquals(expectedBookingId(), result.booking().bookingId());
+        verifyNoInteractions(mongoDatabaseFactory);
+        verify(mongoTemplate).insert(any(Booking.class));
+        verify(mongoTemplate).insert(anyList(), eq(com.example.backend.models.BookingSlot.class));
     }
 
     // TC05: Database thieu unique partial index

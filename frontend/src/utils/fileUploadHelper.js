@@ -69,9 +69,6 @@ export async function uploadFileToServer(file) {
   };
 }
 
-// Giữ alias uploadMockFile trỏ sang uploadFileToServer để các trang chưa chuyển tên hàm vẫn lưu file vật lý thật vào frontend/public/uploads/
-export const uploadMockFile = uploadFileToServer;
-
 /**
  * Trả về URL hiển thị cho thẻ <img> từ giá trị lưu trong DB.
  * Hỗ trợ cả chuỗi URL/path ('/uploads/...' phục vụ trực tiếp từ thư mục frontend/public/uploads/ hoặc 'https://...')
