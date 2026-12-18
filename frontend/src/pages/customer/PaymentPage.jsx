@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { customerBookingService } from '../../services/customerBookingService.js';
@@ -125,6 +125,7 @@ function resolveIneligibleMessage(booking, isHoldActive, hasValidTimer) {
 
 export function PaymentPage() {
   const { bookingId } = useParams();
+  const navigate = useNavigate();
   const {
     user,
     isAuthenticated,
@@ -354,8 +355,7 @@ export function PaymentPage() {
   !paymentsError;
 
   const demoEnabled =
-    import.meta.env.DEV &&
-    import.meta.env.VITE_PAYMENT_DEMO_ENABLED === 'true';
+    import.meta.env.VITE_PAYMENT_DEMO_ENABLED !== 'false';
 
   const canSimulatePayment =
     demoEnabled &&
@@ -436,7 +436,7 @@ export function PaymentPage() {
     }
 
     try {
-      await customerPaymentService.createPayment(
+      const createdPayment = await customerPaymentService.createPayment(
         bookingId,
         attempt.request,
         attempt.idempotencyKey
@@ -444,6 +444,23 @@ export function PaymentPage() {
 
       clearPaymentAttempt(selectionScope);
       setAttemptRevision((prev) => prev + 1);
+
+      if (demoEnabled && createdPayment?.paymentId) {
+        const paidPayment = await customerPaymentService.simulatePayment(
+          createdPayment.paymentId,
+          bookingId
+        );
+        showToast(
+          'Thanh toán thành công! Đơn đặt sân đã được xác nhận.',
+          'success'
+        );
+        navigate(
+          `/payment-result/${encodeURIComponent(bookingId)}?paymentId=${encodeURIComponent(paidPayment.paymentId)}`,
+          { replace: true }
+        );
+        return;
+      }
+
       showToast(
         'Đã tạo yêu cầu thanh toán. Vui lòng tiếp tục xác nhận giao dịch.',
         'info'
@@ -508,17 +525,21 @@ export function PaymentPage() {
     setSubmitErrorState(null);
 
     try {
-      await customerPaymentService.simulatePayment(
+      const paidPayment = await customerPaymentService.simulatePayment(
         pendingPayment.paymentId,
         bookingId
       );
 
       showToast(
-        'Thanh toán mô phỏng thành công!',
+        'Thanh toán thành công! Đơn đặt sân đã được xác nhận.',
         'success'
       );
 
-      setRetry((previous) => previous + 1);
+      navigate(
+        `/payment-result/${encodeURIComponent(bookingId)}?paymentId=${encodeURIComponent(paidPayment.paymentId)}`,
+        { replace: true }
+      );
+      return;
 
     } catch (err) {
       const message =
@@ -557,15 +578,15 @@ export function PaymentPage() {
     hasValidTimer
   );
 
-  let paymentButtonText = 'Không thể tạo yêu cầu thanh toán';
+  let paymentButtonText = 'Không thể thanh toán';
   if (submitting) {
-    paymentButtonText = 'Đang tạo yêu cầu thanh toán...';
+    paymentButtonText = 'Đang xử lý thanh toán...';
   } else if (hasPendingPayment) {
-    paymentButtonText = 'Đã có yêu cầu thanh toán đang chờ thanh toán';
+    paymentButtonText = 'Đã có yêu cầu thanh toán đang chờ xác nhận';
   } else if (canStartPayment) {
     paymentButtonText = paymentOption === 'DEPOSIT_20_PERCENT'
-      ? `Tạo yêu cầu thanh toán (Cọc ${formatCurrency(depositRequired)})`
-      : `Tạo yêu cầu thanh toán (${formatCurrency(totalAmount)})`;
+      ? `Xác nhận thanh toán (Cọc ${formatCurrency(depositRequired)})`
+      : `Xác nhận thanh toán (${formatCurrency(totalAmount)})`;
   }
 
   const paymentOptionsConfig = [
@@ -838,7 +859,7 @@ export function PaymentPage() {
               }}>
                 <Info size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
                 <div>
-                  <strong>Đơn đặt sân đã có yêu cầu thanh toán đang chờ thanh toán (PENDING).</strong>
+                  <strong>Đơn đặt sân đã có yêu cầu thanh toán đang chờ thanh toán.</strong>
                   <div style={{ marginTop: '4px', lineHeight: 1.5 }}>
                     {demoEnabled
                         ? 'Vui lòng nhấn nút Thanh toán mô phỏng để hoàn tất đặt sân. Không phát sinh giao dịch tiền thật.'
@@ -1247,7 +1268,7 @@ export function PaymentPage() {
 
               {submitting
                 ? 'Đang xử lý thanh toán...'
-                : `Thanh toán mô phỏng (${formatCurrency(pendingPayment.amount)})`}
+                : `Xác nhận thanh toán ngay (${formatCurrency(pendingPayment.amount)})`}
             </button>
           )}
 
@@ -1275,27 +1296,6 @@ export function PaymentPage() {
               ? 'Thanh toán mô phỏng phục vụ đồ án, không phát sinh giao dịch tiền thật.'
               : 'Yêu cầu thanh toán cần được máy chủ xác nhận trước khi hoàn tất đặt sân.'}
           </p>
-        </div>
-
-        {/* Lưu ý */}
-        <div className="card" style={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: '12px',
-          padding: '20px'
-        }}>
-          <ShieldCheck
-            size={24}
-            color="var(--sb-primary-600)"
-            style={{ flexShrink: 0 }}
-          />
-          <div>
-            <strong>Lưu ý về chính sách thanh toán</strong>
-            <p style={{ fontSize: '0.85rem', marginTop: '6px', marginBottom: 0 }}>
-              Thông tin đơn, thời hạn giữ chỗ và số tiền được kiểm tra trực tiếp bởi máy chủ.
-              Đơn đặt sân chỉ được xác nhận khi máy chủ xử lý giao dịch thành công.
-            </p>
-          </div>
         </div>
       </div>
     </div>

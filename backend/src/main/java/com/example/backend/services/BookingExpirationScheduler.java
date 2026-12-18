@@ -22,7 +22,8 @@ import java.util.List;
 @RequiredArgsConstructor
 @ConditionalOnProperty(
         name = "sportbooking.booking.expiration.enabled",
-        havingValue = "true"
+        havingValue = "true",
+        matchIfMissing = true
 )
 public class BookingExpirationScheduler {
 

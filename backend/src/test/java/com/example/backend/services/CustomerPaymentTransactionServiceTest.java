@@ -212,27 +212,43 @@ class CustomerPaymentTransactionServiceTest {
         verifyNoInteractions(mongoTemplate, paymentRepository, bookingRepository);
     }
 
-    // UT03: Database khong ho tro transaction -> tu choi an toan, khong fallback
+    // UT03: Database Standalone (khong co Replica Set) van tao payment an toan bang khoa dieu kien Booking
     @Test
-    void testRejectsWhenTransactionNotSupported() throws Exception {
+    void testStandaloneMongoFallbackWithoutTransaction() throws Exception {
         String paymentId = expectedPaymentId(KEY);
+        Booking booking = validBooking();
+        BookingItem item = booking.getItems().get(0);
+        com.example.backend.models.BookingSlot holdSlot = com.example.backend.models.BookingSlot.builder()
+                .bookingId(BOOKING_ID)
+                .courtId(COURT_ID)
+                .slotDate(item.getBookingDate())
+                .startAt(item.getStartAt())
+                .endAt(item.getEndAt())
+                .status("HOLD")
+                .expiresAt(booking.getHoldExpiresAt())
+                .build();
+
         when(paymentRepository.findById(paymentId)).thenReturn(Optional.empty());
+        when(paymentRepository.findByBookingIdOrderByCreatedAtDesc(BOOKING_ID)).thenReturn(List.of());
+        when(bookingRepository.findById(BOOKING_ID)).thenReturn(Optional.of(booking));
+        when(bookingSlotRepository.findByBookingId(BOOKING_ID)).thenReturn(List.of(holdSlot));
         when(mongoTemplate.executeCommand(new Document("hello", 1)))
                 .thenReturn(new Document("isWritablePrimary", true));
+        when(mongoTemplate.findById(paymentId, Payment.class)).thenReturn(null);
+        when(mongoTemplate.findById(BOOKING_ID, Booking.class)).thenReturn(booking);
+        when(mongoTemplate.findAndModify(any(), any(), any(), eq(Booking.class))).thenReturn(booking);
 
-        AppException ex = assertThrows(
-                AppException.class,
-                () -> service.createPayment(
-                        TOKEN,
-                        BOOKING_ID,
-                        KEY,
-                        new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
-                )
+        CreationResult result = service.createPayment(
+                TOKEN,
+                BOOKING_ID,
+                KEY,
+                new CreateCustomerPaymentRequest("DEPOSIT_20_PERCENT")
         );
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatus());
-        assertEquals("TRANSACTION_NOT_AVAILABLE", ex.getErrorCode());
+
+        assertFalse(result.replayed());
+        assertEquals(paymentId, result.payment().paymentId());
         verifyNoInteractions(mongoDatabaseFactory);
-        verify(mongoTemplate, never()).insert(any());
+        verify(mongoTemplate).insert(any(Payment.class));
     }
 
     // UT04: Replay cung Idempotency-Key va cung paymentOption -> tra ve HTTP 200 (replayed = true)

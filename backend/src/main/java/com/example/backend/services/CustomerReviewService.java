@@ -72,14 +72,26 @@ public class CustomerReviewService {
 
         verifyReviewIndex();
 
-        TransactionTemplate transactionTemplate =
-                new TransactionTemplate(
-                        new MongoTransactionManager(
-                                mongoDatabaseFactory
-                        )
-                );
+        org.bson.Document hello = mongoTemplate.executeCommand(new org.bson.Document("hello", 1));
+        boolean supportsTransactions = hello != null
+                && (hello.getString("setName") != null || "isdbgrid".equals(hello.getString("msg")));
 
         try {
+            if (!supportsTransactions) {
+                return createReviewInternal(
+                        customer.getId(),
+                        bookingId,
+                        request
+                );
+            }
+
+            TransactionTemplate transactionTemplate =
+                    new TransactionTemplate(
+                            new MongoTransactionManager(
+                                    mongoDatabaseFactory
+                            )
+                    );
+
             return transactionTemplate.execute(status ->
                     createReviewInternal(
                             customer.getId(),

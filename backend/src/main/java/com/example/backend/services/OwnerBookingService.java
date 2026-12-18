@@ -222,14 +222,24 @@ public class OwnerBookingService {
 private OwnerBookingDto runBookingTransaction(
         Supplier<OwnerBookingDto> action
 ) {
-    TransactionTemplate transactionTemplate =
-            new TransactionTemplate(
-                    new MongoTransactionManager(
-                            mongoDatabaseFactory
-                    )
-            );
+    org.bson.Document hello = mongoDatabaseFactory.getMongoDatabase() != null
+            ? mongoDatabaseFactory.getMongoDatabase().runCommand(new org.bson.Document("hello", 1))
+            : null;
+    boolean supportsTransactions = hello != null
+            && (hello.getString("setName") != null || "isdbgrid".equals(hello.getString("msg")));
 
     try {
+        if (!supportsTransactions) {
+            return action.get();
+        }
+
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(
+                        new MongoTransactionManager(
+                                mongoDatabaseFactory
+                        )
+                );
+
         return transactionTemplate.execute(
                 status -> action.get()
         );

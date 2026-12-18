@@ -369,95 +369,91 @@ public BookingHistoryPage getMyBookings(
             );
         }
 
-        // Khong ghi du lieu neu Database chua san sang
-        verifyDatabaseRequirements();
+        // Kiem tra Database san sang (unique partial index & ho tro transaction neu co)
+        boolean supportsTransactions = verifyDatabaseRequirements();
 
-        // Su dung transaction rieng cho nghiep vu booking
-        TransactionTemplate transactionTemplate =
-                new TransactionTemplate(
-                        new MongoTransactionManager(
-                                mongoDatabaseFactory
-                        )
+        java.util.function.Supplier<CreationResult> reserveAction = () -> {
+            // Kiem tra lai idempotency
+            Booking previous =
+                    mongoTemplate.findById(
+                            bookingId,
+                            Booking.class
+                    );
+
+            if (previous != null) {
+                return replayBooking(
+                        previous,
+                        customer.getId(),
+                        request
                 );
+            }
+
+            // Kiem tra lai lich san va tinh gia
+            var prepared =
+                    customerBookingService
+                            .prepareBooking(
+                                    authorizationHeader,
+                                    request
+                            );
+
+            Booking booking = prepared.booking();
+            List<BookingSlot> slots = prepared.slots();
+
+            // Gan ID co dinh theo idempotency key
+            booking.setId(bookingId);
+            booking.setBookingCode(
+                    generateBookingCode(
+                            bookingId,
+                            booking.getCreatedAt()
+                    )
+            );
+
+            Instant now = Instant.now();
+
+            // Kiem tra lai tung khung gio
+            for (BookingSlot slot : slots) {
+                if (!slot.getStartAt().isAfter(now)) {
+                    throw slotUnavailable();
+                }
+                slot.setBookingId(bookingId);
+                // Giai phong HOLD da het han
+                releaseExpiredHold(slot, now);
+            }
+
+            // Luu booking cha
+            mongoTemplate.insert(booking);
+
+            // Luu toan bo booking slot (neu chay tren Standalone MongoDB thi bu tru rollback khi trung slot)
+            try {
+                mongoTemplate.insert(
+                        slots,
+                        BookingSlot.class
+                );
+            } catch (RuntimeException slotEx) {
+                if (!supportsTransactions) {
+                    rollbackStandaloneReservation(bookingId);
+                }
+                throw slotEx;
+            }
+
+            return new CreationResult(
+                    toView(booking),
+                    false
+            );
+        };
+
+        TransactionTemplate transactionTemplate = supportsTransactions
+                ? new TransactionTemplate(new MongoTransactionManager(mongoDatabaseFactory))
+                : null;
 
         // Thu lai toi da 3 lan khi co xung dot transaction
         for (int attempt = 1; attempt <= 3; attempt++) {
 
             try {
 
-                return transactionTemplate.execute(
-                        transaction -> {
-
-                            // Kiem tra lai idempotency trong transaction
-                            Booking previous =
-                                    mongoTemplate.findById(
-                                            bookingId,
-                                            Booking.class
-                                    );
-
-                            if (previous != null) {
-
-                                return replayBooking(
-                                        previous,
-                                        customer.getId(),
-                                        request
-                                );
-                            }
-
-                            // Kiem tra lai lich san va tinh gia
-                            var prepared =
-                                    customerBookingService
-                                            .prepareBooking(
-                                                    authorizationHeader,
-                                                    request
-                                            );
-
-                            Booking booking = prepared.booking();
-
-                            List<BookingSlot> slots =
-                                    prepared.slots();
-
-                            // Gan ID co dinh theo idempotency key
-                            booking.setId(bookingId);
-
-                            booking.setBookingCode(
-                                    generateBookingCode(
-                                            bookingId,
-                                            booking.getCreatedAt()
-                                    )
-                            );
-
-                            Instant now = Instant.now();
-
-                            // Kiem tra lai tung khung gio
-                            for (BookingSlot slot : slots) {
-
-                                if (!slot.getStartAt().isAfter(now)) {
-                                    throw slotUnavailable();
-                                }
-
-                                slot.setBookingId(bookingId);
-
-                                // Giai phong HOLD da het han
-                                releaseExpiredHold(slot, now);
-                            }
-
-                            // Luu booking cha
-                            mongoTemplate.insert(booking);
-
-                            // Luu toan bo booking slot
-                            // Duplicate index se rollback transaction
-                            mongoTemplate.insert(
-                                    slots,
-                                    BookingSlot.class
-                            );
-
-                            return new CreationResult(
-                                    toView(booking),
-                                    false
-                            );
-                        }
-                );
+                return transactionTemplate != null
+                        ? transactionTemplate.execute(transaction -> reserveAction.get())
+                        : reserveAction.get();
 
             } catch (DuplicateKeyException ex) {
 
@@ -563,25 +559,32 @@ public BookingHistoryPage getMyBookings(
         );
     }
 
+    private void rollbackStandaloneReservation(String bookingId) {
+        try {
+            mongoTemplate.remove(
+                    Query.query(Criteria.where("bookingId").is(bookingId).and("status").is("HOLD")),
+                    BookingSlot.class
+            );
+            mongoTemplate.remove(
+                    Query.query(Criteria.where("_id").is(bookingId).and("status").is("PENDING_PAYMENT")),
+                    Booking.class
+            );
+        } catch (RuntimeException ignored) {
+            // Best-effort cleanup on standalone MongoDB
+        }
+    }
+
     // Kiem tra Database co ho tro transaction va unique index
-    private void verifyDatabaseRequirements() {
+    private boolean verifyDatabaseRequirements() {
 
         Document hello = mongoTemplate.executeCommand(
                 new Document("hello", 1)
         );
 
         boolean supportsTransactions =
-                hello.getString("setName") != null
-                || "isdbgrid".equals(hello.getString("msg"));
-
-        if (!supportsTransactions) {
-
-            throw new AppException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "TRANSACTION_NOT_AVAILABLE",
-                    "Database chưa hỗ trợ transaction để tạo đơn an toàn"
-            );
-        }
+                hello != null
+                && (hello.getString("setName") != null
+                || "isdbgrid".equals(hello.getString("msg")));
 
         boolean validIndex = false;
 
@@ -643,6 +646,8 @@ public BookingHistoryPage getMyBookings(
                     "Database chưa có index chống đặt trùng khung giờ"
             );
         }
+
+        return supportsTransactions;
     }
 
     // Kiem tra idempotency key

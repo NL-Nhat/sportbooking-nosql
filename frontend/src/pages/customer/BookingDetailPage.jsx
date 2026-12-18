@@ -106,8 +106,7 @@ const remainingLock = useRef(false);
 const paymentScope = JSON.stringify([user?.id, id]);
 
 const demoEnabled =
-  import.meta.env.DEV &&
-  import.meta.env.VITE_PAYMENT_DEMO_ENABLED === 'true';
+  import.meta.env.VITE_PAYMENT_DEMO_ENABLED !== 'false';
 
   const canLoad =
     !authLoading &&

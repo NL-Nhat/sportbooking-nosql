@@ -626,16 +626,31 @@ if (pendingAttempt) {
         Hãy sử dụng lại yêu cầu cũ để tránh tạo đơn trùng.
       </p>
 
-      <button
-        type="button"
-        className="btn btn-primary"
-        disabled={submitting}
-        onClick={() => sendBookingAttempt(pendingAttempt)}
-      >
-        {submitting
-          ? 'Đang xử lý...'
-          : 'Kiểm tra lại yêu cầu đặt sân'}
-      </button>
+      <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={submitting}
+          onClick={() => sendBookingAttempt(pendingAttempt)}
+        >
+          {submitting
+            ? 'Đang xử lý...'
+            : 'Kiểm tra lại yêu cầu đặt sân'}
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={submitting}
+          onClick={() => {
+            clearBookingAttempt(attemptScope);
+            setSubmitError('');
+            setRetry((prev) => prev + 1);
+          }}
+        >
+          Hủy yêu cầu & thử lại
+        </button>
+      </div>
     </div>
   );
 }

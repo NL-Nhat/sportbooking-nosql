@@ -32,3 +32,10 @@ springdoc:
     operations-sorter: method
     tags-sorter: alpha
     try-it-out-enabled: true
+
+sportbooking:
+  payment:
+    demo-enabled: ${SPORTBOOKING_PAYMENT_DEMO_ENABLED:true}
+  booking:
+    expiration:
+      enabled: ${SPORTBOOKING_BOOKING_EXPIRATION_ENABLED:true}
